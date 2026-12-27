@@ -42,7 +42,7 @@ class AbadiaEnv(gym.Env):
     Para jugar varias partidas a la vez usa SubprocVecEnv o AsyncVectorEnv.
     """
 
-    metadata = {"render_modes": ["rgb_array"], "render_fps": 12}
+    metadata = {"render_modes": ["rgb_array"], "render_fps": 4}  # el original: 8,3 frames por segundo, 2 por acción
     _abierto: tuple[int, AbadiaEnv] | None = None
 
     def __init__(
