@@ -1,0 +1,12 @@
+__pycache__/
+*.so
+build/
+dist/
+.venv/
+.pytest_cache/
+modelos/
+registros/
+# datos originales del juego: nunca se suben
+*.dsk
+GraficosVGA
+GraficosCPC

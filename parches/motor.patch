@@ -1,0 +1,93 @@
+diff --git a/core/abadia/BuscadorRutas.cpp b/core/abadia/BuscadorRutas.cpp
+index e810ee0..42e4046 100644
+--- a/core/abadia/BuscadorRutas.cpp
++++ b/core/abadia/BuscadorRutas.cpp
+@@ -512,7 +512,7 @@ int BuscadorRutas::compruebaFinCamino(PersonajeConIA *pers, bool encontrado)
+ 
+ 			// ajusta la posición de la siguiente alternativa a la rejilla
+ 			bool noHayError = rejilla->ajustaAPosRejilla(destino->posX, destino->posY, posXDest, posYDest);
+-			assert(noHayError);
++			if (!noHayError) return compruebaFinCamino(pers, false);	// alternativa fuera de la pantalla: prueba la siguiente
+ 
+ 			// vuelve a probar a ver si encuentra el camino a esa posición
+ 			return generaCaminoAPosicionSiAlcanzable(pers, posXDest, posYDest);
+@@ -1088,7 +1088,7 @@ void BuscadorRutas::reconstruyeCamino(PersonajeConIA *pers)
+ 			}
+ 
+ 			// obtiene la altura de las posiciones hacia las que se va a mover
+-			rejilla->obtenerAlturaPosicionesAvance(pers, difAltura1, difAltura2, avanceX, avanceY);
++			if (!rejilla->obtenerAlturaPosicionesAvance(pers, difAltura1, difAltura2, avanceX, avanceY)) return;
+ 
+ 			// escribe un comando dependiendo de si sube, baja o se mantiene
+ 			pers->avanzaPosicion(difAltura1, difAltura2, avanceX, avanceY);
+@@ -1107,7 +1107,7 @@ void BuscadorRutas::reconstruyeCamino(PersonajeConIA *pers)
+ 
+ 		// obtiene la posición del personaje con respecto a las 20x20 posiciones centrales de la rejilla
+ 		bool noHayError = rejilla->ajustaAPosRejilla(pers->posX, pers->posY, posXRejilla, posYRejilla);
+-		assert(noHayError);
++		if (!noHayError) return;	// ha salido de la zona central: se vuelve a planificar
+ 
+ 		// comprueba si ha llegado a la posición de destino antes de sacar más valores de la pila
+ 		llegoADestino = ((posXRejilla == posXDest) && (posYRejilla == posYDest));
+diff --git a/core/abadia/Juego.cpp b/core/abadia/Juego.cpp
+index d12d37f..3ddae44 100644
+--- a/core/abadia/Juego.cpp
++++ b/core/abadia/Juego.cpp
+@@ -95,6 +95,7 @@ const char *Juego::savefile[7] = {
+ 
+ Juego::Juego(UINT8 *romData, CPC6128 *cpc)
+ {
++	cambioModoInformacion = false;
+ 	idioma=0; // 0 español
+ 	mute=false; 
+ 	slot=0;
+@@ -1748,6 +1749,8 @@ void Juego::run()
+ //	muestraIntroduccion();
+ 
+ 	// crea las entidades del juego (sprites, personajes, puertas y objetos)
++	// creaEntidadesJuego() llama a logica->inicia(), que ya usa estos desplazamientos
++	logica->despHabitacionEspejo();
+ 	creaEntidadesJuego();
+ 
+ 
+@@ -1768,9 +1771,6 @@ void Juego::run()
+ //	marcador->limpiaAreaMarcador();
+ 
+ 
+-	// obtiene las direcciones de los datos relativos a la habitación del espejo
+-	logica->despHabitacionEspejo();
+-
+ 	//iniciar antes del menu, para que si a alguien le da por 
+ 	//grabar antes de empezar una partida, se guarden
+ 	//datos inicializados.
+@@ -1807,7 +1807,6 @@ despues_de_cargar_o_iniciar:
+ 		while (true){	// el bucle principal del juego empieza aquí
+ #ifdef __abadIA__
+ 			if (chivato_partida_perfecta && laLogica->obsequium!=31) {
+-				fprintf(stderr,"¡¡¡ OH, VAYA, NO ES LA PARTIDA PERFECTA !!!\n");
+ 				chivato_partida_perfecta=false;
+ 			}
+ //__gcov_flush();
+diff --git a/core/systems/cpc6128.h b/core/systems/cpc6128.h
+index 11955de..418737a 100644
+--- a/core/systems/cpc6128.h
++++ b/core/systems/cpc6128.h
+@@ -11,6 +11,9 @@
+ #include "../IPalette.h"
+ #include "../Types.h"
+ 
++// en modo rapido solo se escriben pixeles si alguien va a pedir la imagen
++extern bool dibujaPixeles;
++
+ class CPC6128
+ {
+ // tables
+@@ -177,7 +180,7 @@ public:
+ 	inline void setPixel(int x, int y, int color)
+ 	{
+ #ifdef __abadIA_FAST__
+-return;
++		if (!dibujaPixeles) return;
+ #endif
+ 		/* CPC
+ 		// sets pixel and marks the pixel as dirty
