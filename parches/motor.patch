@@ -68,6 +68,19 @@ index d12d37f..3ddae44 100644
  				chivato_partida_perfecta=false;
  			}
  //__gcov_flush();
+diff --git a/core/abadia/Logica.cpp b/core/abadia/Logica.cpp
+index 5e171e7..9f52ffe 100644
+--- a/core/abadia/Logica.cpp
++++ b/core/abadia/Logica.cpp
+@@ -775,7 +775,7 @@ void Logica::generaNumeroRomano()
+ 
+ 	if (numeroRomano == 0){
+ 		// genera un número aleatorio entre 1 y 3
+-		srand((unsigned int)elJuego->timer->getTime());
++		// la semilla la fija quien inicia la partida, para poder repetirla
+ 		numeroRomano = rand() & 0x03;
+ 
+ 		if (numeroRomano == 0){
 diff --git a/core/systems/cpc6128.h b/core/systems/cpc6128.h
 index 11955de..418737a 100644
 --- a/core/systems/cpc6128.h

@@ -13,20 +13,20 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
-import abadia_rl  # noqa: F401  (registra Abadia-v0)
+from abadia_rl import ObservadorVisible  # al importar se registra Abadia-v0
 
 
-def crea_entornos(n: int, semilla: int, max_pasos: int) -> VecMonitor:
+def crea_entornos(n: int, semilla: int, max_pasos: int, ventana: int | None) -> VecMonitor:
     # Una partida por proceso: DummyVecEnv no sirve con más de un entorno.
     return make_vec_env(
         "Abadia-v0", n_envs=n, seed=semilla, vec_env_cls=SubprocVecEnv,
-        env_kwargs={"max_episode_steps": max_pasos},
+        env_kwargs={"max_episode_steps": max_pasos, "observador": ObservadorVisible(ventana)},
     )
 
 
-def evalua(modelo, episodios: int, semilla: int, max_pasos: int) -> dict[str, float]:
+def evalua(modelo, episodios: int, semilla: int, max_pasos: int, ventana: int | None) -> dict[str, float]:
     """Media de `episodios` partidas. Con modelo=None juega al azar."""
-    env = gym.make("Abadia-v0", max_episode_steps=max_pasos)
+    env = gym.make("Abadia-v0", max_episode_steps=max_pasos, observador=ObservadorVisible(ventana))
     env.action_space.seed(semilla)
     totales = []
     for ep in range(episodios):
@@ -51,12 +51,14 @@ def main() -> None:
     p.add_argument("--procesos", type=int, default=4)
     p.add_argument("--max-pasos", type=int, default=5_000, help="pasos por partida")
     p.add_argument("--memoria", action="store_true", help="usa RecurrentPPO (LSTM)")
+    p.add_argument("--ventana", type=int, default=15, help="lado de la ventana; 0 es la sala entera")
     p.add_argument("--semilla", type=int, default=0)
     p.add_argument("--episodios", type=int, default=10, help="partidas de evaluación")
     p.add_argument("--salida", type=Path, default=Path("modelos/ppo"))
     a = p.parse_args()
+    ventana = a.ventana or None
 
-    envs = crea_entornos(a.procesos, a.semilla, a.max_pasos)
+    envs = crea_entornos(a.procesos, a.semilla, a.max_pasos, ventana)
     comun = dict(
         batch_size=512, gamma=0.999, ent_coef=0.01, seed=a.semilla,
         tensorboard_log="registros", device="auto", verbose=1,
@@ -76,8 +78,8 @@ def main() -> None:
     a.salida.parent.mkdir(parents=True, exist_ok=True)
     modelo.save(a.salida)
 
-    print("azar :", evalua(None, a.episodios, 10_000, a.max_pasos))
-    print("PPO  :", evalua(modelo, a.episodios, 10_000, a.max_pasos))
+    print("azar :", evalua(None, a.episodios, 10_000, a.max_pasos, ventana))
+    print("PPO  :", evalua(modelo, a.episodios, 10_000, a.max_pasos, ventana))
 
 
 if __name__ == "__main__":

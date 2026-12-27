@@ -14,7 +14,7 @@ import numpy as np
 
 from . import _motor, datos
 from .acciones import ACCIONES, Accion
-from .observaciones import GUILLERMO, NUM_PERSONAJES, Observador, ObservadorBasico
+from .observaciones import GUILLERMO, NUM_FRASES, NUM_PERSONAJES, Observador, ObservadorVisible
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,7 @@ class AbadiaEnv(gym.Env):
             )
         self.render_mode = render_mode
         self.acciones = tuple(Accion(a) for a in acciones)
-        self.observador = observador or ObservadorBasico()
+        self.observador = observador or ObservadorVisible()
         self.recompensas = recompensas
         self.frames_por_accion = frames_por_accion
         self.max_esperas_iniciales = max_esperas_iniciales
@@ -74,6 +74,9 @@ class AbadiaEnv(gym.Env):
         self.observation_space = self.observador.espacio
         self._personajes = np.zeros((NUM_PERSONAJES, 6), np.int32)
         self._estado: dict[str, Any] = {}
+        self._frases: list[int] = []
+        self._ultima_frase = NUM_FRASES
+        self._pergamino_leido = False
         self._pantallas: set[tuple[int, int]] = set()
 
         _motor.iniciar(str(datos.comprueba()))
@@ -83,6 +86,12 @@ class AbadiaEnv(gym.Env):
     def _lee(self) -> None:
         self._estado = _motor.estado()
         _motor.personajes(self._personajes)
+        self._frases = _motor.frases()
+        if self._frases:
+            self._ultima_frase = self._frases[-1]
+            self._pergamino_leido |= 0 in self._frases  # la frase 0 es la del pergamino
+        self._estado["ultima_frase"] = self._ultima_frase
+        self._estado["numero_leido"] = self._estado["numero_romano"] if self._pergamino_leido else 0
 
     def _info(self) -> dict[str, Any]:
         _, x, y, altura, orientacion, objetos = self._personajes[GUILLERMO].tolist()
@@ -91,10 +100,11 @@ class AbadiaEnv(gym.Env):
             "progreso": progreso(self._estado),
             "x": x, "y": y, "altura": altura, "orientacion": orientacion, "objetos": objetos,
             "pantallas_visitadas": len(self._pantallas),
-            "frases": _motor.frases(),
+            "frases": self._frases,
         }
 
     def _empieza(self) -> tuple[Any, dict[str, Any]]:
+        self._ultima_frase, self._pergamino_leido = NUM_FRASES, False
         self._lee()
         self._pantallas = {(self._estado["planta"], self._estado["pantalla"])}
         return self.observador.observa(self._estado, self._personajes), self._info()
