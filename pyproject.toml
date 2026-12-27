@@ -1,0 +1,25 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "abadia-rl"
+version = "0.1.0"
+description = "Entorno de Gymnasium para La Abadía del Crimen"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["gymnasium>=1.0", "numpy>=1.24"]
+
+[project.optional-dependencies]
+entrenar = ["stable-baselines3>=2.4", "sb3-contrib>=2.4", "tensorboard"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+abadia-datos = "abadia_rl.datos:main"
+
+[tool.scikit-build]
+wheel.packages = ["src/abadia_rl"]
+cmake.build-type = "Release"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
