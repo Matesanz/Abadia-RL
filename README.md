@@ -36,11 +36,18 @@ python ejemplos/velocidad.py --procesos 4
 
 ## Acciones y observaciones
 
-Son provisionales y se cambian sin tocar el entorno:
+Se cambian sin tocar el entorno:
 
 - **Acciones** (`acciones=`): por defecto, las 9 de `Accion`: nada, avanzar, girar a cada lado, mover a Adso, dejar objeto, Q+R, sí y no. Cada una dura 2 frames, lo que tarda Guillermo en avanzar una casilla. Un giro siempre es de 90°.
-- **Observaciones** (`observador=`): `ObservadorBasico` da la rejilla de la sala y un vector de estado. `ObservadorImagen` da la pantalla en grises. Para otra, escribe una clase con `espacio`, `necesita_imagen` y `observa()`.
+- **Observaciones** (`observador=`): por defecto, `ObservadorVisible`, explicado abajo. `ObservadorImagen` da la pantalla en grises. Para otra, escribe una clase con `espacio`, `necesita_imagen` y `observa()`.
 - **Recompensas** (`recompensas=`): los pesos de `Recompensas`: progreso de la misión, obsequium, pantallas nuevas, fracaso y final.
+
+`ObservadorVisible` da solo lo que un jugador puede ver:
+
+- `casillas`, dos datos por casilla: el suelo respecto a Guillermo (llano, sube o baja un escalón, o bloqueado) y quién la ocupa (nadie, Adso u otro personaje). Es una ventana de 15×15 centrada en Guillermo y girada para que siempre mire hacia arriba. Con `ObservadorVisible(ventana=21)` cambia de tamaño, y con `ventana=None` es la sala entera, de 24×24 y sin girar.
+- `estado`, 169 números: Guillermo, los objetos que llevan él y Adso, día, momento, obsequium, planta, la última frase dicha, el número romano del pergamino una vez leído, y los personajes y objetos que están en la pantalla. El reparto exacto está en `observaciones.py`.
+
+En la biblioteca, si Adso no está en la pantalla con la lámpara, no se ve ni la sala ni a nadie. Con la lámpara se da la sala entera, aunque en el juego solo se ilumina un círculo alrededor de Adso.
 
 `info` trae más datos que la observación, útiles para medir pero no para jugar.
 
@@ -49,7 +56,7 @@ Con `env.unwrapped.guarda()` obtienes la partida como texto, y `env.reset(option
 ## Cómo está hecho
 
 - `cpp/puente.cpp`: ejecuta el bucle del juego en una corrutina que cede el control en cada frame.
-- `parches/motor.patch`: arreglos del motor. Corrige una variable del espejo que se usaba sin inicializar y dos `assert` que cerraban el proceso al buscar caminos, y permite activar el dibujo solo cuando hace falta.
+- `parches/motor.patch`: arreglos del motor. Corrige una variable del espejo que se usaba sin inicializar y dos `assert` que cerraban el proceso al buscar caminos, hace que el número romano del espejo dependa de la semilla y no del reloj, y permite activar el dibujo solo cuando hace falta.
 - `src/abadia_rl/`: el entorno de Python.
 
 ## Créditos y licencia

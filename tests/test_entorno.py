@@ -6,7 +6,7 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 
 import abadia_rl  # noqa: F401
-from abadia_rl import AbadiaEnv, Accion, ObservadorImagen, datos
+from abadia_rl import AbadiaEnv, Accion, ObservadorImagen, ObservadorVisible, datos
 from abadia_rl.entorno import progreso
 
 try:
@@ -34,7 +34,7 @@ def juega(env, acciones):
     salida = []
     for a in acciones:
         obs, r, fin, _, info = env.step(a)
-        salida.append((obs["estado"].tobytes(), obs["rejilla"].tobytes(), r, info["x"], info["y"]))
+        salida.append((obs["estado"].tobytes(), obs["casillas"].tobytes(), r, info["x"], info["y"]))
         if fin:
             break
     return salida
@@ -109,6 +109,118 @@ def test_guardar_y_cargar(crea):
     _, despues = env.reset(options={"partida": partida})
     for k in ("x", "y", "orientacion", "obsequium", "dia", "momento", "objetos", "pantalla"):
         assert despues[k] == antes[k], k
+
+
+# Posición de cada bloque del vector `estado`.
+CAMARA, FRASES, NUMERO, PERSONAJES, OBJETOS = 35, slice(36, 93), slice(93, 96), slice(96, 145), slice(145, 169)
+PRIMER_OBJETO = 8 + 7  # en la partida guardada van antes 8 personajes y 7 puertas
+PERGAMINO = 3
+
+
+def coloca(partida, entidad, x, y, altura):
+    """Cambia de sitio un personaje u objeto en una partida guardada."""
+    lineas = partida.split("\n")
+    for campo, valor in (("posX", x), ("posY", y), ("altura", altura)):
+        donde = [n for n, linea in enumerate(lineas) if linea.endswith(f"// {campo}")]
+        lineas[donde[entidad]] = f"{valor}// {campo}"
+    return "\n".join(lineas)
+
+
+@pytest.mark.parametrize("ventana, lado", [(15, 15), (7, 7), (None, 24)])
+def test_tamano_de_la_ventana(crea, ventana, lado):
+    env = crea(observador=ObservadorVisible(ventana))
+    obs, _ = env.reset(seed=0)
+    assert obs["casillas"].shape == (2, lado, lado) and obs["estado"].shape == (169,)
+    assert env.observation_space.contains(obs)
+
+
+@pytest.mark.parametrize("ventana", [0, 14, -3])
+def test_ventana_no_valida(ventana):
+    with pytest.raises(ValueError, match="impar"):
+        ObservadorVisible(ventana)
+
+
+def test_la_ventana_dice_si_se_puede_avanzar(crea):
+    """Las dos casillas de delante, giradas, deben coincidir con lo que hace el motor."""
+    env = crea()
+    obs, info = env.reset(seed=0)
+    rng = np.random.default_rng(0)
+    vistos = set()
+    for _ in range(20_000):
+        accion = rng.choice([Accion.AVANZAR, Accion.IZQUIERDA, Accion.DERECHA], p=[0.7, 0.15, 0.15])
+        (a, b), ocupadas = obs["casillas"][:, 6, 6:8]
+        antes, orientacion = (info["x"], info["y"]), info["orientacion"]
+        comprobable = accion == Accion.AVANZAR and not info["en_desnivel"] and not ocupadas.any()
+        obs, _, fin, _, info = env.step(accion)
+        if comprobable and info["camara"] == 0:
+            libre = a == b != 2
+            avanza = (info["x"], info["y"]) != antes
+            # Al revés no: un personaje puede ponerse delante durante la acción.
+            assert libre or not avanza
+            vistos.add((bool(libre), avanza, orientacion))
+        if fin:
+            obs, info = env.reset()
+    assert vistos >= {(v, v, o) for v in (True, False) for o in range(4)}
+
+
+def test_girar_no_cambia_lo_que_rodea_a_guillermo(crea):
+    env = crea(max_esperas_iniciales=0)
+    obs, _ = env.reset(seed=0)
+    suelo = obs["casillas"][0]
+    girado = env.step(Accion.IZQUIERDA)[0]["casillas"][0]
+    # El cuerpo ocupa 4 casillas, así que el centro se desplaza una al girar.
+    assert np.array_equal(np.rot90(suelo, -1)[:-1], girado[1:])
+
+
+def test_ultima_frase(crea):
+    env = crea(max_esperas_iniciales=0)
+    obs, _ = env.reset(seed=0)
+    assert obs["estado"][FRASES].argmax() == 56  # ninguna
+    rng, ultima = np.random.default_rng(0), 56
+    for _ in range(3_000):
+        obs, _, fin, _, info = env.step(rng.choice([1, 1, 1, 2, 3]))
+        ultima = info["frases"][-1] if info["frases"] else ultima
+        assert obs["estado"][FRASES].sum() == 1 and obs["estado"][FRASES].argmax() == ultima
+        if fin:
+            break
+    assert ultima != 56
+    assert env.reset()[0]["estado"][FRASES].argmax() == 56
+
+
+def test_objetos_y_numero_del_pergamino(crea):
+    env = crea(max_esperas_iniciales=0)
+    _, i = env.reset(seed=0)
+    # Guillermo mira hacia +x y lleva las gafas: el pergamino, tres casillas por delante.
+    partida = coloca(env.guarda(), PRIMER_OBJETO + PERGAMINO, i["x"] + 3, i["y"], i["altura"])
+    numeros = set()
+    for semilla in range(12):
+        obs, _ = env.reset(seed=semilla, options={"partida": partida})
+        visto = obs["estado"][OBJETOS].reshape(8, 3)[PERGAMINO]
+        assert visto == pytest.approx([1, 0, -3 / 40])  # delante es «arriba»
+        assert not obs["estado"][NUMERO].any()
+        for _ in range(5):
+            obs, *_, info = env.step(Accion.AVANZAR)
+        assert 0 in info["frases"] or obs["estado"][FRASES].argmax() == 0
+        assert not obs["estado"][OBJETOS].reshape(8, 3)[PERGAMINO].any()
+        assert obs["estado"][NUMERO].sum() == 1
+        numeros.add((semilla, int(obs["estado"][NUMERO].argmax())))
+    assert len({n for _, n in numeros}) > 1
+    # La misma semilla da el mismo número.
+    env.reset(seed=0, options={"partida": partida})
+    for _ in range(5):
+        obs, *_ = env.step(Accion.AVANZAR)
+    assert (0, int(obs["estado"][NUMERO].argmax())) in numeros
+
+
+def test_a_oscuras_no_se_ve_nada(crea):
+    env = crea(max_esperas_iniciales=0)
+    env.reset(seed=0)
+    partida = coloca(env.guarda(), 0, 0x68, 0x58, 0x18)  # biblioteca, sin lámpara
+    partida = coloca(partida, 1, 0x6B, 0x58, 0x18)
+    obs, info = env.reset(options={"partida": partida})
+    assert info["planta"] == 2 and info["a_oscuras"]
+    assert (obs["casillas"][0] == 2).all() and not obs["casillas"][1].any()
+    assert not obs["estado"][PERSONAJES].any() and not obs["estado"][OBJETOS].any()
 
 
 def test_imagen(crea):

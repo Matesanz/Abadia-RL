@@ -37,6 +37,7 @@
 #include "abadia/Juego.h"
 #include "abadia/Logica.h"
 #include "abadia/MotorGrafico.h"
+#include "abadia/Objeto.h"
 #include "abadia/Personaje.h"
 #include "abadia/RejillaPantalla.h"
 #include "abadia/Serializar.h"
@@ -54,6 +55,7 @@ bool dibujaPixeles = false;
 namespace {
 
 constexpr int kPersonajes = 8;
+constexpr int kObjetos = Juego::numObjetos;
 constexpr int kRejilla = 24;
 constexpr int kAncho = 320, kAlto = 200;
 
@@ -279,6 +281,10 @@ int paso(int accion, int frames) {
   return i;
 }
 
+void olvidaFrases() {
+  while (!elJuego->frases.empty()) elJuego->frases.pop();
+}
+
 void reiniciar(unsigned semilla) {
   exigeMotor();
   // Si se ha llegado a la pantalla final, hay que salir de ella con espacio.
@@ -292,10 +298,17 @@ void reiniciar(unsigned semilla) {
   suelta();
   frame();
   std::srand(semilla);  // solo decide el número romano del espejo
+  olvidaFrases();
   pulsa({KEYBOARD_E});
   frame();
   suelta();
   frame();
+}
+
+// En la biblioteca no se ve nada si Adso no está en la pantalla con la lámpara.
+bool aOscuras() {
+  const Personaje *adso = elJuego->personajes[1];
+  return !elMotorGrafico->pantallaIluminada && !(adso->sprite->esVisible && (adso->objetos & LAMPARA));
 }
 
 int planta() {
@@ -317,6 +330,14 @@ nb::dict estado() {
   d["planta"] = planta();
   d["camara"] = l->numPersonajeCamara;  // 0: Guillermo; tras un rato quieto sigue a otro
   d["numero_romano"] = l->numeroRomano;
+  d["a_oscuras"] = aOscuras();
+  d["en_desnivel"] = l->guillermo->enDesnivel;  // ocupa 1 casilla en vez de 4
+  // Coordenadas de mundo de la casilla [0][0] de la rejilla y altura de su planta.
+  const RejillaPantalla *r = elMotorGrafico->rejilla;
+  d["rejilla_x"] = r->minPosX;
+  d["rejilla_y"] = r->minPosY;
+  d["rejilla_altura"] = r->minAltura;
+  d["guillermo_en_planta"] = elMotorGrafico->obtenerAlturaBasePlanta(l->guillermo->altura) == r->minAltura;
   return d;
 }
 
@@ -328,6 +349,16 @@ void personajes(nb::ndarray<int32_t, nb::shape<kPersonajes, 6>, nb::c_contig, nb
     Personaje *q = elJuego->personajes[i];
     *p++ = q->sprite->esVisible; *p++ = q->posX; *p++ = q->posY;
     *p++ = q->altura; *p++ = q->orientacion; *p++ = q->objetos;
+  }
+}
+
+// Una fila por objeto: visible en el suelo, x, y.
+void objetos(nb::ndarray<int32_t, nb::shape<kObjetos, 3>, nb::c_contig, nb::device::cpu> a) {
+  exigeMotor();
+  int32_t *p = a.data();
+  for (int i = 0; i < kObjetos; i++) {
+    const Objeto *o = elJuego->objetos[i];
+    *p++ = o->sprite->esVisible && !o->seHaCogido; *p++ = o->posX; *p++ = o->posY;
   }
 }
 
@@ -370,6 +401,7 @@ void cargar(const std::string &ruta) {
   Juego::savefile[0] = destino.c_str();
   suelta();
   frame();
+  olvidaFrases();
   // C carga y S confirma. El botón evita que una partida corrupta deje el motor esperando.
   pulsa({KEYBOARD_C, KEYBOARD_S, P1_BUTTON1});
   frame();
@@ -386,6 +418,7 @@ NB_MODULE(_motor, m) {
   m.def("reiniciar", &reiniciar, nb::arg("semilla"));
   m.def("estado", &estado);
   m.def("personajes", &personajes);
+  m.def("objetos", &objetos);
   m.def("rejilla", &rejilla);
   m.def("imagen", &imagen);
   m.def("frases", &frases);
