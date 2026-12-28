@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 from gymnasium import spaces
 
 from . import _motor
+from .frases import NUM_FRASES, SIGNIFICADO
 
 GUILLERMO, ADSO = 0, 1
 NUM_PERSONAJES = 8
 NUM_OBJETOS = 8
-NUM_FRASES = 56  # el índice 56 es la frase vacía del motor: ninguna
 LADO_SALA = 24
 BLOQUEADO = 2
 ALCANCE = 40  # lo más lejos, en casillas, que algo puede verse
@@ -25,7 +25,9 @@ ALCANCE = 40  # lo más lejos, en casillas, que algo puede verse
 #  23 día                           93 número del pergamino, si se ha leído (3)
 #  24 momento del día (7)           96 los otros 7 personajes: visible, x, y, orientación (4)
 #                                  145 los 8 objetos: visible en el suelo, x, y
+# Con `frases="significado"` la última frase ocupa 18 en vez de 57 y lo que va detrás se adelanta 39.
 TAM_ESTADO = 169
+CODIFICACIONES = {"numero": np.eye(NUM_FRASES + 1, dtype=np.float32), "significado": SIGNIFICADO}
 
 # Casilla delantera derecha del cuerpo respecto a (x, y), para cada orientación.
 _DELANTERA_DERECHA = ((0, 0), (0, -1), (-1, -1), (-1, 0))
@@ -53,7 +55,10 @@ class ObservadorVisible:
     `casillas`: dos capas de enteros.
       - Suelo respecto a Guillermo: -1 baja un escalón, 0 llano, 1 sube un escalón, 2 bloqueado.
       - Quién la ocupa: 0 nadie, 1 un personaje, 2 Adso, 3 Guillermo (solo con la sala entera).
-    `estado`: 169 números en [-1, 1]. Lo que no está en la pantalla va a cero.
+    `estado`: números en [-1, 1]. Lo que no está en la pantalla va a cero.
+
+    Con `frases="numero"` la última frase es una casilla entre 57 y `estado` mide 169. Con
+    `frases="significado"` son su tipo, lugar y objeto (ver `frases.py`) y mide 130.
 
     Con `ventana=n` (impar) las casillas son un cuadro de n×n centrado en Guillermo y girado
     para que siempre mire hacia arriba; las posiciones y orientaciones de los demás se giran
@@ -62,17 +67,24 @@ class ObservadorVisible:
 
     necesita_imagen = False
 
-    def __init__(self, ventana: int | None = 15) -> None:
+    def __init__(
+        self, ventana: int | None = 15, frases: Literal["numero", "significado"] = "numero"
+    ) -> None:
         if ventana is not None and (ventana < 1 or ventana % 2 == 0):
             raise ValueError("ventana debe ser un número impar positivo, o None para la sala entera")
+        if frases not in CODIFICACIONES:
+            raise ValueError(f"frases debe ser una de {', '.join(CODIFICACIONES)}")
         self.ventana = ventana
+        self._codigos = CODIFICACIONES[frases]
+        self._tras_frase = 36 + self._codigos.shape[1]  # donde sigue el vector tras la frase
+        self._tam_estado = TAM_ESTADO - 93 + self._tras_frase
         self._cruda = np.zeros((LADO_SALA, LADO_SALA), np.uint8)
         self._objetos = np.zeros((NUM_OBJETOS, 3), np.int32)
         lado = ventana or LADO_SALA
         self.espacio = spaces.Dict(
             {
                 "casillas": spaces.Box(-1, 3, (2, lado, lado), np.int8),
-                "estado": spaces.Box(-1.0, 1.0, (TAM_ESTADO,), np.float32),
+                "estado": spaces.Box(-1.0, 1.0, (self._tam_estado,), np.float32),
             }
         )
 
@@ -136,7 +148,8 @@ class ObservadorVisible:
             return dx / ALCANCE, dy / ALCANCE
 
         # Casi todo es cero: solo se escriben los demás valores.
-        v = np.zeros(TAM_ESTADO, np.float32)
+        v = np.zeros(self._tam_estado, np.float32)
+        fin = self._tras_frase
         v[0:3] = gx / 255, gy / 255, altura / 255
         v[3 + orientacion] = 1
         v[7:15] = _bits(objetos, 8)
@@ -146,19 +159,19 @@ class ObservadorVisible:
         v[31] = estado["obsequium"] / 31
         v[32 + estado["planta"]] = 1
         v[35] = estado["camara"] == 0
-        v[36 + estado["ultima_frase"]] = 1
+        v[36:fin] = self._codigos[estado["ultima_frase"]]
         if estado["numero_leido"]:
-            v[92 + estado["numero_leido"]] = 1
+            v[fin - 1 + estado["numero_leido"]] = 1
         if not estado["a_oscuras"]:
             for i, (visible, x, y, _altura, ori, _objetos) in enumerate(filas[1:]):
                 if visible:
-                    p = 96 + 7 * i
+                    p = fin + 3 + 7 * i
                     v[p : p + 3] = 1, *relativa(x, y)
                     v[p + 3 + ((ori - orientacion) % 4 if girado else ori)] = 1
             _motor.objetos(self._objetos)
             for i, (visible, x, y) in enumerate(self._objetos.tolist()):
                 if visible:
-                    p = 145 + 3 * i
+                    p = fin + 52 + 3 * i
                     v[p : p + 3] = 1, *relativa(x, y)
         return np.clip(v, -1.0, 1.0, out=v)
 

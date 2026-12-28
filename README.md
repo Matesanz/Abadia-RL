@@ -46,6 +46,7 @@ Se cambian sin tocar el entorno:
 
 - `casillas`, dos datos por casilla: el suelo respecto a Guillermo (llano, sube o baja un escalón, o bloqueado) y quién la ocupa (nadie, Adso u otro personaje). Es una ventana de 15×15 centrada en Guillermo y girada para que siempre mire hacia arriba. Con `ObservadorVisible(ventana=21)` cambia de tamaño, y con `ventana=None` es la sala entera, de 24×24 y sin girar.
 - `estado`, 169 números: Guillermo, los objetos que llevan él y Adso, día, momento, obsequium, planta, la última frase dicha, el número romano del pergamino una vez leído, y los personajes y objetos que están en la pantalla. El reparto exacto está en `observaciones.py`.
+  Con `ObservadorVisible(frases="significado")` la frase no va como un número entre 57, sino como su tipo, lugar y objeto (18 números), y `estado` mide 130. La clasificación está en `frases.py`.
 
 En la biblioteca, si Adso no está en la pantalla con la lámpara, no se ve ni la sala ni a nadie. Con la lámpara se da la sala entera, aunque en el juego solo se ilumina un círculo alrededor de Adso.
 

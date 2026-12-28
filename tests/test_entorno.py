@@ -7,6 +7,7 @@ from gymnasium.utils.env_checker import check_env
 
 import abadia_rl  # noqa: F401
 from abadia_rl import AbadiaEnv, Accion, ObservadorImagen, ObservadorVisible, datos
+from abadia_rl import frases as texto
 from abadia_rl.entorno import progreso
 
 try:
@@ -185,6 +186,46 @@ def test_ultima_frase(crea):
             break
     assert ultima != 56
     assert env.reset()[0]["estado"][FRASES].argmax() == 56
+
+
+def test_significado_de_las_frases():
+    t, l = len(texto.TIPOS), len(texto.LUGARES)
+    tipos, lugares, objetos = np.split(texto.SIGNIFICADO, [t, t + l], axis=1)
+    assert texto.SIGNIFICADO.shape == (57, t + l + len(texto.OBJETOS))
+    assert (tipos[:56].sum(1) == 1).all() and not texto.SIGNIFICADO[56].any()
+    assert lugares.sum(1).max() == 1 and objetos.sum(1).max() == 1
+
+
+def test_frases_por_significado(crea):
+    """Solo cambia el bloque de la frase; todo lo demás va igual, y en el mismo orden."""
+    acciones = np.random.default_rng(0).choice([1, 1, 1, 2, 3], 1_500)
+
+    def vectores(frases):
+        env = crea(max_esperas_iniciales=0, observador=ObservadorVisible(frases=frases))
+        obs, _ = env.reset(seed=0)
+        lista, ultimas, ultima = [obs["estado"]], [56], 56
+        for a in acciones:
+            obs, _, fin, _, info = env.step(a)
+            ultima = info["frases"][-1] if info["frases"] else ultima
+            assert env.observation_space.contains(obs)
+            lista.append(obs["estado"])
+            ultimas.append(ultima)
+            if fin:
+                break
+        env.close()
+        return np.array(lista), ultimas
+
+    (numero, ultimas), (significado, _) = vectores("numero"), vectores("significado")
+    n = texto.SIGNIFICADO.shape[1]
+    assert len(set(ultimas)) > 2
+    assert np.array_equal(significado[:, 36 : 36 + n], texto.SIGNIFICADO[ultimas])
+    assert np.array_equal(significado[:, :36], numero[:, :36])
+    assert np.array_equal(significado[:, 36 + n :], numero[:, 93:])
+
+
+def test_codificacion_desconocida():
+    with pytest.raises(ValueError):
+        ObservadorVisible(frases="texto")
 
 
 def test_objetos_y_numero_del_pergamino(crea):
