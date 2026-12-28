@@ -21,11 +21,21 @@ from .observaciones import GUILLERMO, NUM_FRASES, NUM_PERSONAJES, Observador, Ob
 class Recompensas:
     """Pesos de la recompensa. Pon uno a cero para desactivarlo."""
 
-    progreso: float = 1.0  # por punto de progreso: +1 por momento del día, +4 por bonus
-    obsequium: float = 0.1  # por punto ganado o perdido (va de 0 a 31)
-    pantalla_nueva: float = 0.1  # primera visita a una pantalla en el episodio
-    fracaso: float = -5.0
+    # Por punto de progreso: +1 por momento del día, +4 por bonus. Cuando el abad decide echar
+    # a Guillermo el juego también avanza el momento del día: ese avance no se paga.
+    progreso: float = 10.0
+    obsequium: float = 0.15  # por punto ganado o perdido (va de 0 a 31)
+    pantalla_nueva: float = 0.3  # primera visita a una pantalla en el episodio
+    zona_abad: float = 0.5  # por zona de 8x8 casillas que pisa el abad con Guillermo cerca
+    frase_guion: float = 3.0  # primera vez que el abad dice cada frase de la bienvenida
+    fracaso: float = -2.0
     completado: float = 100.0
+
+
+ABAD = 3  # índice en la tabla de personajes
+FRASES_GUION = frozenset({1, 2, 3, 7})
+FRASE_BRONCA = 8  # «Os ordeno que vengáis»
+PASOS_BRONCA = 20  # mientras le riñe es el abad quien persigue a Guillermo, y no se premia
 
 
 def progreso(estado: dict[str, Any]) -> int:
@@ -74,6 +84,10 @@ class AbadiaEnv(gym.Env):
         self.observation_space = self.observador.espacio
         self._personajes = np.zeros((NUM_PERSONAJES, 6), np.int32)
         self._estado: dict[str, Any] = {}
+        self._progreso = 0
+        self._zonas_abad: set[tuple[int, int, int, int]] = set()
+        self._frases_guion: set[int] = set()
+        self._bronca = 0
         self._frases: list[int] = []
         self._ultima_frase = NUM_FRASES
         self._pergamino_leido = False
@@ -97,9 +111,10 @@ class AbadiaEnv(gym.Env):
         _, x, y, altura, orientacion, objetos = self._personajes[GUILLERMO].tolist()
         return {
             **self._estado,
-            "progreso": progreso(self._estado),
+            "progreso": self._progreso,
             "x": x, "y": y, "altura": altura, "orientacion": orientacion, "objetos": objetos,
             "pantallas_visitadas": len(self._pantallas),
+            "zonas_abad": len(self._zonas_abad),
             "frases": self._frases,
         }
 
@@ -107,6 +122,8 @@ class AbadiaEnv(gym.Env):
         self._ultima_frase, self._pergamino_leido = NUM_FRASES, False
         self._lee()
         self._pantallas = {(self._estado["planta"], self._estado["pantalla"])}
+        self._progreso = progreso(self._estado)
+        self._zonas_abad, self._frases_guion, self._bronca = set(), set(), 0
         return self.observador.observa(self._estado, self._personajes), self._info()
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
@@ -127,18 +144,40 @@ class AbadiaEnv(gym.Env):
         self._lee()
         ahora, r = self._estado, self.recompensas
 
-        recompensa = r.progreso * (progreso(ahora) - progreso(antes)) if not ahora["completado"] else 0.0
+        recompensa = 0.0
+        if not ahora["completado"] and not ahora["expulsado"]:
+            recompensa += r.progreso * (progreso(ahora) - self._progreso)
+            self._progreso = progreso(ahora)
         recompensa += r.obsequium * (ahora["obsequium"] - antes["obsequium"])
         pantalla = (ahora["planta"], ahora["pantalla"])
         # Si Guillermo se queda quieto la cámara sigue a otros: esas pantallas no cuentan.
         if ahora["camara"] == 0 and pantalla not in self._pantallas:
             self._pantallas.add(pantalla)
             recompensa += r.pantalla_nueva
+        recompensa += self._premio_abad()
         terminado = ahora["fracasado"] or ahora["completado"]
         if terminado:  # el motor también marca "fracasado" al completar la investigación
             recompensa += r.completado if ahora["completado"] else r.fracaso
         obs = self.observador.observa(ahora, self._personajes)
         return obs, float(recompensa), terminado, False, self._info()
+
+    def _premio_abad(self) -> float:
+        """Premio por acompañar al abad y escuchar su bienvenida."""
+        r = self.recompensas
+        nuevas = FRASES_GUION.intersection(self._frases) - self._frases_guion
+        self._frases_guion |= nuevas
+        premio = r.frase_guion * len(nuevas)
+        self._bronca = PASOS_BRONCA if FRASE_BRONCA in self._frases else max(0, self._bronca - 1)
+        if self._bronca:
+            return premio
+        _, gx, gy, galtura, *_ = self._personajes[GUILLERMO].tolist()
+        _, x, y, altura, *_ = self._personajes[ABAD].tolist()
+        zona = (self._estado["dia"], self._estado["momento"], x >> 3, y >> 3)
+        cerca = max(abs(x - gx), abs(y - gy)) <= 10 and abs(altura - galtura) < 8
+        if cerca and zona not in self._zonas_abad:
+            self._zonas_abad.add(zona)
+            premio += r.zona_abad
+        return premio
 
     def render(self):
         if self.render_mode is None:

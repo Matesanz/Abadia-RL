@@ -40,7 +40,7 @@ Se cambian sin tocar el entorno:
 
 - **Acciones** (`acciones=`): por defecto, las 9 de `Accion`: nada, avanzar, girar a cada lado, mover a Adso, dejar objeto, Q+R, sí y no. Cada una dura 2 frames, lo que tarda Guillermo en avanzar una casilla. Un giro siempre es de 90°.
 - **Observaciones** (`observador=`): por defecto, `ObservadorVisible`, explicado abajo. `ObservadorImagen` da la pantalla en grises. Para otra, escribe una clase con `espacio`, `necesita_imagen` y `observa()`.
-- **Recompensas** (`recompensas=`): los pesos de `Recompensas`: progreso de la misión, obsequium, pantallas nuevas, fracaso y final.
+- **Recompensas** (`recompensas=`): los pesos de `Recompensas`: progreso de la misión, obsequium, pantallas nuevas, acompañar al abad, escuchar su bienvenida, fracaso y final. Cuando el abad decide expulsar a Guillermo, el juego también avanza el momento del día; ese avance no se paga ni cuenta en `info["progreso"]`.
 
 `ObservadorVisible` da solo lo que un jugador puede ver:
 

@@ -17,5 +17,5 @@ class Accion(IntEnum):
     NO = 8
 
 
-# Provisional. Para probar otro espacio basta con pasar otra tupla a AbadiaEnv(acciones=...).
+# Para probar otro espacio basta con pasar otra tupla a AbadiaEnv(acciones=...).
 ACCIONES = tuple(Accion)

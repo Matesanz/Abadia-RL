@@ -34,6 +34,7 @@
 #include "ITimer.h"
 #include "InputHandler.h"
 #include "Vigasoco.h"
+#include "abadia/Abad.h"
 #include "abadia/Juego.h"
 #include "abadia/Logica.h"
 #include "abadia/MotorGrafico.h"
@@ -324,6 +325,7 @@ nb::dict estado() {
   d["momento"] = l->momentoDia;
   d["obsequium"] = l->obsequium;
   d["bonus"] = l->bonus;
+  d["expulsado"] = l->abad->estado == 0x0b;  // el abad va a por Guillermo para echarlo
   d["fracasado"] = l->haFracasado;
   d["completado"] = l->investigacionCompleta;
   d["pantalla"] = elJuego->motor->numPantalla;
