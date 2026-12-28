@@ -1,0 +1,327 @@
+"""PPO con una recompensa general, curiosidad e imitación de sus propias partidas buenas.
+
+    uv run ejemplos/entrenar_curiosidad.py --nombre prueba --partidas 32 --pasos 10000000
+
+Se puede parar con Ctrl+C y continuar después añadiendo --seguir a la misma orden.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import io
+import math
+import os
+import pickle
+import time
+from pathlib import Path
+
+import gymnasium as gym
+import numpy as np
+import torch
+from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.vec_env import VecEnv, VecEnvWrapper
+
+from abadia_rl import ObservadorVisible, Recompensas
+from abadia_rl.paralelo import PartidasParalelas
+
+# Sin premios a medida: solo avanzar en la historia, conservar el obsequium y no perder.
+GENERAL = Recompensas(pantalla_nueva=0.0, zona_abad=0.0, frase_guion=0.0)
+MAX_PASOS = 5_000  # por partida
+CAMPOS = ("dia", "momento", "x", "y", "altura", "expulsado", "progreso", "obsequium", "pantallas_visitadas", "misa")
+FRASE_MISA = 23  # «Oremos»
+
+
+class OyeMisa(gym.Wrapper):
+    """Añade a `info` si en la partida ha llegado a empezar una misa. No cambia la recompensa."""
+
+    def reset(self, **kw):
+        self._misa = False
+        return self.env.reset(**kw)
+
+    def step(self, accion):
+        obs, r, terminada, cortada, info = self.env.step(accion)
+        self._misa |= FRASE_MISA in info["frases"]
+        info["misa"] = self._misa
+        return obs, r, terminada, cortada, info
+
+
+def crea_partida() -> gym.Env:
+    # La codificación de las frases es la original: una casilla por frase.
+    return OyeMisa(gym.make("Abadia-v0", max_episode_steps=MAX_PASOS, observador=ObservadorVisible(15), recompensas=GENERAL))
+
+
+class Curiosidad(VecEnvWrapper):
+    """+1/raíz(n) la primera vez que una partida pisa una zona de 4x4 casillas en cada momento del día.
+
+    n es cuántas partidas de todo el entrenamiento la han pisado ya. Tras la orden de expulsión
+    no se paga nada.
+    """
+
+    def __init__(self, venv: VecEnv) -> None:
+        super().__init__(venv)
+        self.conteos: collections.Counter = collections.Counter()
+        self._vistas: list[set] = [set() for _ in range(venv.num_envs)]
+
+    def _premio(self, k: int, info: dict) -> float:
+        if info["expulsado"]:
+            return 0.0
+        zona = (info["dia"], info["momento"], info["altura"] // 11, info["x"] >> 2, info["y"] >> 2)
+        if zona in self._vistas[k]:
+            return 0.0
+        self._vistas[k].add(zona)
+        self.conteos[zona] += 1
+        return 1 / math.sqrt(self.conteos[zona])
+
+    def reset(self):
+        self._vistas = [set() for _ in self._vistas]
+        return self.venv.reset()
+
+    def step_wait(self):
+        obs, premios, fines, infos = self.venv.step_wait()
+        for k, info in enumerate(infos):
+            info["curiosidad"] = self._premio(k, info)
+            premios[k] += info["curiosidad"]
+            if fines[k]:
+                info["zonas"] = len(self._vistas[k])
+                self._vistas[k] = set()
+        return obs, premios, fines, infos
+
+
+class Memoria:
+    """Las mejores partidas propias: las que más avanzan en la historia y, entre ellas, las más cortas."""
+
+    def __init__(self, cabe: int = 40) -> None:
+        self.cabe, self.partidas, self.entradas = cabe, [], 0
+
+    def mete(self, progreso: int, obs: dict, acciones: np.ndarray, premios: np.ndarray, gamma: float) -> None:
+        retornos, g = np.zeros(len(premios), np.float32), 0.0
+        for t in range(len(premios) - 1, -1, -1):
+            g = float(premios[t]) + gamma * g
+            retornos[t] = g
+        self.partidas.append((progreso, -len(premios), obs, acciones, retornos))
+        self.partidas.sort(key=lambda p: p[:2], reverse=True)
+        del self.partidas[self.cabe :]
+        self.entradas += 1
+
+    def muestra(self, rng: np.random.Generator, n: int, dispositivo):
+        finales = np.cumsum([len(p[3]) for p in self.partidas])
+        i = rng.integers(finales[-1], size=n)
+        cual = np.searchsorted(finales, i, side="right")
+        paso = i - np.concatenate(([0], finales[:-1]))[cual]
+
+        def junta(trozo) -> torch.Tensor:
+            return torch.as_tensor(np.stack([trozo(self.partidas[a])[b] for a, b in zip(cual, paso)]), device=dispositivo)
+
+        obs = {c: junta(lambda p, c=c: p[2][c]) for c in self.partidas[0][2]}
+        return obs, junta(lambda p: p[3]), junta(lambda p: p[4])
+
+
+class PPOImita(PPO):
+    """PPO que además repite sus partidas buenas (self-imitation learning, Oh et al. 2018).
+
+    Solo imita donde salió mejor de lo que la red esperaba. El valor lo aprende PPO por su
+    cuenta: si no, la imitación se apaga antes de haber copiado nada.
+    """
+
+    lotes, tam_lote = 8, 512
+
+    def __init__(self, *args, **kw) -> None:
+        super().__init__(*args, **kw)
+        self.memoria = Memoria()
+        self.rng_imita = np.random.default_rng(self.seed)
+        self.usado = 0.0
+
+    def _excluded_save_params(self) -> list[str]:
+        return [*super()._excluded_save_params(), "memoria", "rng_imita"]
+
+    def train(self) -> None:
+        super().train()
+        if self.memoria.partidas:
+            self._imita()
+
+    def _imita(self) -> None:
+        self.policy.set_training_mode(True)
+        usados = []
+        for _ in range(self.lotes):
+            obs, acciones, retornos = self.memoria.muestra(self.rng_imita, self.tam_lote, self.device)
+            valor, log_prob, _ = self.policy.evaluate_actions(obs, acciones)
+            mejora = (retornos - valor.flatten()).clamp(0, 1).detach()
+            self.policy.optimizer.zero_grad(set_to_none=True)
+            (-(log_prob * mejora).mean()).backward()
+            torch.nn.utils.clip_grad_norm_(self.policy.parameters(), self.max_grad_norm)
+            self.policy.optimizer.step()
+            usados.append((mejora > 0).float().mean().item())
+        self.usado = float(np.mean(usados))
+
+
+class GuardaBuenas(BaseCallback):
+    """Pasa a la memoria las partidas que avanzan en la historia, hasta su último avance."""
+
+    def _on_training_start(self) -> None:
+        n, cajas = self.training_env.num_envs, self.training_env.observation_space.spaces
+        # Un anillo del largo máximo de una partida: siempre cabe entera la que está en juego.
+        self.obs = {c: np.zeros((MAX_PASOS, n, *e.shape), e.dtype) for c, e in cajas.items()}
+        self.acciones = np.zeros((MAX_PASOS, n), np.int64)
+        self.premios = np.zeros((MAX_PASOS, n), np.float32)
+        self.t = 0
+        self.inicio = np.zeros(n, np.int64)
+        self.mejor: list = [None] * n  # (progreso, pasos hasta ese avance)
+
+    def _on_step(self) -> bool:
+        v, fila = self.locals, self.t % MAX_PASOS
+        for c, a in self.obs.items():
+            a[fila] = self.model._last_obs[c]
+        self.acciones[fila] = v["actions"]
+        for k, info in enumerate(v["infos"]):
+            self.premios[fila, k] = v["rewards"][k] - info["curiosidad"]
+            pasos = self.t + 1 - self.inicio[k]
+            if self.mejor[k] is None:
+                self.mejor[k] = (info["progreso"], 0)
+            elif info["progreso"] > self.mejor[k][0]:
+                self.mejor[k] = (info["progreso"], pasos)
+            if v["dones"][k]:
+                progreso, hasta = self.mejor[k]
+                if hasta:
+                    i = np.arange(self.inicio[k], self.inicio[k] + hasta) % MAX_PASOS
+                    self.model.memoria.mete(
+                        progreso, {c: a[i, k] for c, a in self.obs.items()},
+                        self.acciones[i, k], self.premios[i, k], self.model.gamma,
+                    )
+                self.inicio[k], self.mejor[k] = self.t + 1, None
+        self.t += 1
+        return True
+
+
+def guarda(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
+    """Todo lo que hace falta para seguir. Se cambia de golpe, por si se corta a medias."""
+    red = io.BytesIO()
+    modelo.save(red)
+    todo = {
+        "red": red.getvalue(), "pasos": modelo.num_timesteps, "memoria": vars(modelo.memoria),
+        "rng_imita": modelo.rng_imita, "conteos": curiosidad.conteos,
+    }
+    provisional = carpeta / "ultimo.tmp"
+    with provisional.open("wb") as f:
+        pickle.dump(todo, f)
+        f.flush()
+        os.fsync(f.fileno())
+    provisional.replace(carpeta / "ultimo.pkl")
+
+
+def recupera(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
+    todo = pickle.loads((carpeta / "ultimo.pkl").read_bytes())
+    modelo.set_parameters(io.BytesIO(todo["red"]), device=modelo.device)
+    modelo.num_timesteps, modelo.rng_imita = todo["pasos"], todo["rng_imita"]
+    vars(modelo.memoria).update(todo["memoria"])
+    curiosidad.conteos = todo["conteos"]
+
+
+class Registro(BaseCallback):
+    """Escribe una línea cada `cada` pasos y guarda el entrenamiento cada `guardar`."""
+
+    def __init__(self, curiosidad: Curiosidad, carpeta: Path, cada: int = 200_000, guardar: int = 500_000) -> None:
+        super().__init__()
+        self.curiosidad, self.carpeta, self.cada, self.guardar = curiosidad, carpeta, cada, guardar
+
+    def _on_training_start(self) -> None:
+        self.finales: collections.deque = collections.deque(maxlen=50)
+        self.momentos: collections.Counter = collections.Counter()
+        self.t0, self.pasos0, self.ganada, self.misas = time.time(), self.num_timesteps, 0.0, 0
+        self.sig = (self.num_timesteps // self.cada + 1) * self.cada
+        self.sig_guardar = (self.num_timesteps // self.guardar + 1) * self.guardar
+
+    def _on_step(self) -> bool:
+        for fin, info in zip(self.locals["dones"], self.locals["infos"]):
+            self.ganada += info["curiosidad"]
+            if not info["expulsado"]:
+                self.momentos[info["dia"], info["momento"]] += 1
+            if fin:
+                self.misas += info["misa"]
+                self.finales.append([info[c] for c in ("zonas", "pantallas_visitadas", "progreso", "obsequium")])
+        if self.num_timesteps >= self.sig:
+            self.sig += self.cada
+            self._escribe()
+        return True
+
+    def _on_rollout_start(self) -> None:
+        # Aquí la red ya ha aprendido de todo lo jugado: es el punto limpio para guardar.
+        if self.num_timesteps >= self.sig_guardar:
+            self.sig_guardar += self.guardar
+            guarda(self.model, self.curiosidad, self.carpeta)
+            self.model.save(self.carpeta / f"{self.num_timesteps}.zip")
+
+    def _escribe(self) -> None:
+        ritmo = (self.num_timesteps - self.pasos0) / (time.time() - self.t0)
+        media = np.mean(self.finales, axis=0) if self.finales else [math.nan] * 4
+        dia, momento = max(self.momentos, default=(1, 0))
+        memoria = self.model.memoria
+        linea = (
+            f"{self.num_timesteps:>11,} pasos  {ritmo:6,.0f}/s"
+            f" | últimas 50: zonas {media[0]:.0f} salas {media[1]:.1f} progreso {media[2]:.2f} obsequium {media[3]:.0f}"
+            f" | más lejos: día {dia} momento {momento} ({self.momentos[dia, momento]:,} pasos), misas {self.misas}"
+            f" | curiosidad {self.ganada:.0f}, zonas {len(self.curiosidad.conteos)}"
+            f" | memoria {len(memoria.partidas)}, mejor {memoria.partidas[0][0] if memoria.partidas else '-'}"
+        )
+        self.ganada = 0.0
+        print(linea, flush=True)
+        with (self.carpeta / "registro.txt").open("a") as f:
+            f.write(linea + "\n")
+
+
+def crea(partidas: int, semilla: int, dispositivo: str, tanda: int = 8192) -> tuple[Curiosidad, PPOImita]:
+    if tanda % partidas:
+        raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
+    env = Curiosidad(PartidasParalelas([crea_partida] * partidas, CAMPOS))
+    # La tanda total no depende de cuántas partidas haya: la red aprende igual de a menudo.
+    modelo = PPOImita(
+        "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=3e-4,
+        gamma=0.997, ent_coef=0.02, seed=semilla, device=dispositivo,
+    )
+    return env, modelo
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--nombre", required=True)
+    p.add_argument("--partidas", type=int, default=8, help="partidas a la vez, una por proceso")
+    p.add_argument("--pasos", type=int, default=10_000_000, help="pasos en total, contando los ya hechos")
+    p.add_argument("--semilla", type=int, default=0)
+    p.add_argument("--dispositivo", default="cpu", help="cpu o cuda")
+    p.add_argument("--hilos", type=int, default=1, help="hilos de torch en la CPU")
+    p.add_argument("--tanda", type=int, default=8192, help="pasos entre aprendizajes, sumando todas las partidas")
+    p.add_argument("--carpeta", type=Path, default=Path("modelos"))
+    p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
+    a = p.parse_args()
+
+    carpeta = a.carpeta / a.nombre
+    ultimo = carpeta / "ultimo.pkl"
+    if ultimo.exists() and not a.seguir:
+        raise SystemExit(f"Ya hay un entrenamiento en {carpeta}. Usa --seguir o cambia --nombre.")
+    if a.seguir and not ultimo.exists():
+        raise SystemExit(f"No hay nada que continuar en {carpeta}")
+    carpeta.mkdir(parents=True, exist_ok=True)
+
+    torch.set_num_threads(a.hilos)
+    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda)
+    try:
+        if a.seguir:
+            recupera(modelo, env, carpeta)
+        modelo.learn(
+            a.pasos - modelo.num_timesteps, reset_num_timesteps=False,
+            callback=[GuardaBuenas(), Registro(env, carpeta)],
+        )
+        guarda(modelo, env, carpeta)
+        modelo.save(carpeta / "final.zip")
+        print(f"Terminado: {carpeta / 'final.zip'}")
+    except KeyboardInterrupt:
+        # A media tanda la red y la memoria son coherentes: se pierde solo lo que no se ha aprendido.
+        guarda(modelo, env, carpeta)
+        print(f"\nParado en {modelo.num_timesteps:,} pasos. Para continuar, repite la orden con --seguir.")
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    main()
