@@ -14,7 +14,7 @@ ec = sys.modules["entrenar_curiosidad"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ec)
 
 
-def juega(partidas):
+def juega(partidas, arrancada=False):
     """Pasa por GuardaBuenas partidas dadas como listas de (progreso, premio, curiosidad)."""
     modelo = SimpleNamespace(memoria=ec.Memoria(), hallazgos=ec.Memoria(), gamma=1.0, _last_obs=None)
     guarda = ec.GuardaBuenas()
@@ -29,7 +29,7 @@ def juega(partidas):
             modelo._last_obs = {"x": np.full((1, 1), n, np.float32)}
             guarda.locals = {
                 "actions": np.array([n]), "rewards": np.array([premio + curiosidad]),
-                "infos": [{"progreso": progreso, "curiosidad": curiosidad}], "dones": np.array([n == len(partida) - 1]),
+                "infos": [{"progreso": progreso, "curiosidad": curiosidad, "arrancada": arrancada}], "dones": np.array([n == len(partida) - 1]),
             }
             guarda._on_step()
     return modelo
@@ -56,40 +56,66 @@ def test_sin_zonas_nuevas_no_hay_hallazgo():
     assert not juega([[(0, 0, 0), (1, 10, 0), (1, -2, 0)]]).hallazgos.partidas
 
 
-class Reloj(ec.gym.Env):
-    """Una partida de mentira en la que cada paso avanza un momento del día."""
+class Pasillo(ec.gym.Env):
+    """Una partida de mentira: cada paso avanza 8 casillas, y desde la 16 es el momento 3."""
 
     observation_space = action_space = ec.gym.spaces.Discrete(10)
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
-        self.t = int((options or {"partida": "0"})["partida"])
-        return self.t, {}
+        self.x = int((options or {"partida": "0"})["partida"])
+        return self.x, {}
 
     def guarda(self):
-        return str(self.t)
+        return str(self.x)
 
     def step(self, accion):
-        self.t += 1
-        info = {"dia": 1, "momento": self.t, "expulsado": accion == 1, "ultima_frase": 12, "pergamino_leido": False}
-        return self.t, 0.0, False, False, info
+        self.x += 8 * (accion != 2)
+        info = {
+            "dia": 1, "momento": 3 if self.x >= 16 else 0, "expulsado": accion == 1, "x": self.x, "y": 0, "altura": 0,
+            "ultima_frase": 12, "pergamino_leido": False,
+        }
+        return self.x, 0.0, False, False, info
 
 
-def test_las_avanzadas_empiezan_donde_llegaron_las_enteras(tmp_path):
-    entera, avanzada = (ec.Arranques(Reloj(), tmp_path, (1, 3), k, avanzada=k == 1) for k in range(2))
+def lee(carpeta):
+    return {p.stem: ec.json.loads(p.read_text()) for p in carpeta.glob("*.json")}
+
+
+def test_las_avanzadas_empiezan_donde_llegaron_otras(tmp_path):
+    entera, avanzada = (ec.Arranques(Pasillo(), tmp_path, (1, 3), k, avanzada=k == 1) for k in range(2))
     assert avanzada.reset(seed=0)[0] == 0  # aún no hay ninguna guardada
     assert not avanzada.step(0)[4]["arrancada"]
     entera.reset(seed=0)
-    for _ in range(5):
+    for _ in range(3):
         info = entera.step(0)[4]
-    assert not info["arrancada"] and [p.name for p in tmp_path.iterdir()] == ["0-0.json"]
-    assert avanzada.reset()[0] == 3
+    assert not info["arrancada"]
+    assert {z: (g["partida"], g["edad"]) for z, g in lee(tmp_path).items()} == {"0-2-0": ("16", 0), "0-3-0": ("24", 1)}
+    (tmp_path / "visitas").write_text('{"0-2-0": 1000000000000}')  # casi siempre toca la otra
+    assert avanzada.reset()[0] == 24
     assert avanzada.step(0)[4]["arrancada"]
+    assert lee(tmp_path)["0-4-0"]["edad"] == 1  # cuenta desde que empezó el momento, no desde el arranque
+
+
+def test_de_cada_zona_queda_la_que_antes_llega(tmp_path):
+    env = ec.Arranques(Pasillo(), tmp_path, (1, 3), 0, avanzada=False)
+    for acciones, edad in (((0, 0, 2, 2, 0), 3), ((0, 0, 0), 1), ((0, 0, 2, 0), 1)):
+        env.reset(seed=0)
+        for a in acciones:
+            env.step(a)
+        assert lee(tmp_path)["0-3-0"]["edad"] == edad
 
 
 def test_no_guarda_una_partida_expulsada(tmp_path):
-    entera = ec.Arranques(Reloj(), tmp_path, (1, 3), 0, avanzada=False)
+    entera = ec.Arranques(Pasillo(), tmp_path, (1, 3), 0, avanzada=False)
     entera.reset(seed=0)
     for _ in range(5):
         entera.step(1)
     assert not list(tmp_path.iterdir())
+
+
+def test_lo_que_avanza_una_arrancada_va_entero_a_los_hallazgos():
+    m = juega([[(1, 0, 0.5), (1, 0, 0), (2, 10, 0), (2, 0, 0)]], arrancada=True)
+    assert not m.memoria.partidas
+    [(progreso, orden, _, acciones, retornos)] = m.hallazgos.partidas
+    assert (progreso, orden, acciones.tolist(), retornos.tolist()) == (2, 0.5, [0, 1, 2], [10.5, 10, 10])
