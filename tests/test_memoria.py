@@ -91,7 +91,7 @@ def test_las_avanzadas_empiezan_donde_llegaron_otras(tmp_path):
         info = entera.step(0)[4]
     assert not info["arrancada"]
     assert {z: (g["partida"], g["edad"]) for z, g in lee(tmp_path).items()} == {"0-2-0": ("16", 0), "0-3-0": ("24", 1)}
-    (tmp_path / "visitas").write_text('{"0-2-0": 1000000000000}')  # casi siempre toca la otra
+    (tmp_path / "pesos").write_text('{"0-2-0": 0.0, "0-3-0": 1.0}')
     assert avanzada.reset()[0] == 24
     assert avanzada.step(0)[4]["arrancada"]
     assert lee(tmp_path)["0-4-0"]["edad"] == 1  # cuenta desde que empezó el momento, no desde el arranque
@@ -119,3 +119,26 @@ def test_lo_que_avanza_una_arrancada_va_entero_a_los_hallazgos():
     assert not m.memoria.partidas
     [(progreso, orden, _, acciones, retornos)] = m.hallazgos.partidas
     assert (progreso, orden, acciones.tolist(), retornos.tolist()) == (2, 0.5, [0, 1, 2], [10.5, 10, 10])
+
+
+def test_los_arranques_prefieren_las_zonas_raras_y_las_inciertas(tmp_path):
+    for zona in ("0-1-0", "0-2-0", "0-3-0"):
+        (tmp_path / f"{zona}.json").write_text("{}")
+    conteos = {(2, 3, 0, 2, 0): 99, (2, 3, 0, 4, 0): 99, (2, 3, 0, 6, 0): 3, (1, 3, 0, 6, 0): 999}
+
+    def pesos(curriculo):
+        reparte = ec.ReparteArranques(SimpleNamespace(conteos=conteos), tmp_path, (2, 3), curriculo)
+        # Desde la zona 1 siempre avanza, desde la 2 la mitad de las veces y desde la 3 nunca.
+        for n in range(20):
+            for x, avanza in ((8, True), (16, n % 2 == 0), (24, False)):
+                for progreso, fin in ((10, False), (12 if avanza else 10, True)):
+                    info = {"arrancada": True, "altura": 0, "x": x, "y": 0, "progreso": progreso}
+                    reparte.locals = {"dones": [fin], "infos": [info]}
+                    reparte._on_step()
+        reparte._on_rollout_start()
+        return ec.json.loads((tmp_path / "pesos").read_text())
+
+    raras, inciertas = pesos(0.0), pesos(1.0)
+    assert raras["0-3-0"] == pytest.approx(5 * raras["0-1-0"]) and raras["0-1-0"] == pytest.approx(raras["0-2-0"])
+    assert inciertas["0-2-0"] > 3 * max(inciertas["0-1-0"], inciertas["0-3-0"])
+    assert sum(raras.values()) == pytest.approx(1) and sum(inciertas.values()) == pytest.approx(1)

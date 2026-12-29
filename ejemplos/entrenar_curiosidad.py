@@ -59,7 +59,8 @@ class Arranques(gym.Wrapper):
 
     Mientras dura `momento`, todas guardan en `carpeta` cómo están al pisar cada zona de 8x8 casillas,
     y de cada zona queda la que antes llegó. Las `avanzada` empiezan en una de esas zonas, más a menudo
-    en las poco visitadas (como Go-Explore, Ecoffet et al. 2021). Hasta que haya alguna, desde el principio.
+    en las poco visitadas (como Go-Explore, Ecoffet et al. 2021) o, según `curriculo`, en las que a veces
+    acaban en un avance y a veces no (Florensa et al. 2017). Hasta que haya alguna, desde el principio.
     """
 
     TARDE = 500  # pasos: más allá el juego ya debería haber avanzado, y esa partida no sirve para empezar
@@ -72,10 +73,11 @@ class Arranques(gym.Wrapper):
         obs, info = self.env.reset(seed=seed, options=options)
         self.arrancada, self.edad, self.pisadas = False, 0, set()
         if self.avanzada and (guardadas := sorted(self.carpeta.glob("*.json"))):
-            visitas = self.carpeta / "visitas"
-            visitas = json.loads(visitas.read_text()) if visitas.exists() else {}
-            pesos = np.array([1 / math.sqrt(1 + visitas.get(g.stem, 0)) for g in guardadas])
-            elegida = guardadas[self.env.unwrapped.np_random.choice(len(guardadas), p=pesos / pesos.sum())]
+            pesos = self.carpeta / "pesos"
+            pesos = json.loads(pesos.read_text()) if pesos.exists() else {}
+            p = np.array([pesos.get(g.stem, 0.0) for g in guardadas])
+            p = p / p.sum() if p.any() else np.full(len(p), 1 / len(p))
+            elegida = guardadas[self.env.unwrapped.np_random.choice(len(guardadas), p=p)]
             opciones = json.loads(elegida.read_text())
             self.arrancada, self.edad = True, opciones.pop("edad")
             obs, info = self.env.reset(options=opciones)
@@ -327,15 +329,36 @@ def recupera(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
     curiosidad.conteos = todo["conteos"]
 
 
-class PublicaVisitas(BaseCallback):
-    """Deja a las partidas avanzadas cuánto se ha visitado cada zona en la que pueden empezar."""
+class ReparteArranques(BaseCallback):
+    """Deja a las partidas avanzadas con qué peso empezar en cada zona.
 
-    def __init__(self, curiosidad: Curiosidad, carpeta: Path, momento: tuple[int, int]) -> None:
+    Una parte sale de lo poco visitada que está. La otra, `curriculo`, de lo incierto que es avanzar
+    empezando en ella: ni las que ya domina ni las que nunca le salen enseñan mucho.
+    """
+
+    OLVIDO = 0.95  # lo que pesa cada intento anterior: la red cambia y lo viejo deja de valer
+
+    def __init__(self, curiosidad: Curiosidad, carpeta: Path, momento: tuple[int, int], curriculo: float) -> None:
         super().__init__()
-        self.curiosidad, self.carpeta, self.momento = curiosidad, carpeta, momento
+        self.curiosidad, self.carpeta, self.momento, self.curriculo = curiosidad, carpeta, momento, curriculo
+        self.inicio: dict[int, tuple[str, int]] = {}  # de cada partida avanzada en juego: zona y progreso
+        self.intentos: dict[str, tuple[float, float]] = {}  # de cada zona: avances e intentos
 
     def _on_step(self) -> bool:
+        for k, (fin, info) in enumerate(zip(self.locals["dones"], self.locals["infos"])):
+            if info["arrancada"] and k not in self.inicio:
+                zona = zona_de_arranque(info["altura"] // 11, info["x"] >> 3, info["y"] >> 3)
+                self.inicio[k] = zona, info["progreso"]
+            if fin and k in self.inicio:
+                zona, antes = self.inicio.pop(k)
+                avances, intentos = self.intentos.get(zona, (0.0, 0.0))
+                self.intentos[zona] = avances * self.OLVIDO + (info["progreso"] > antes), intentos * self.OLVIDO + 1
         return True
+
+    def _incertidumbre(self, zona: str) -> float:
+        avances, intentos = self.intentos.get(zona, (0.0, 0.0))
+        p = (avances + 0.5) / (intentos + 1)  # sin intentos, la máxima
+        return p * (1 - p)
 
     def _on_rollout_start(self) -> None:
         visitas: dict[str, int] = {}
@@ -343,7 +366,13 @@ class PublicaVisitas(BaseCallback):
             if (dia, momento) == self.momento:
                 zona = zona_de_arranque(planta, x >> 1, y >> 1)  # las de curiosidad son de 4x4
                 visitas[zona] = max(visitas.get(zona, 0), n)
-        escribe_de_golpe(self.carpeta / "visitas", json.dumps(visitas), "principal")
+        zonas = [g.stem for g in self.carpeta.glob("*.json")]
+        if not zonas:
+            return
+        raras = np.array([1 / math.sqrt(1 + visitas.get(z, 0)) for z in zonas])
+        inciertas = np.array([self._incertidumbre(z) for z in zonas])
+        pesos = (1 - self.curriculo) * raras / raras.sum() + self.curriculo * inciertas / inciertas.sum()
+        escribe_de_golpe(self.carpeta / "pesos", json.dumps(dict(zip(zonas, pesos))), "principal")
 
 
 class Registro(BaseCallback):
@@ -440,6 +469,7 @@ def main() -> None:
     p.add_argument("--descubre", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale de las partidas que más zonas nuevas pisan tras su último avance")
     p.add_argument("--arranque", type=int, nargs=2, metavar=("DIA", "MOMENTO"), help="parte de las partidas empieza ahí, en zonas a las que ya llegaron otras. La sexta es 3")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
+    p.add_argument("--curriculo", type=float, default=0.0, help="de 0 a 1: con --arranque, cuánto se elige la zona por lo incierto que es avanzar desde ella")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
     a = p.parse_args()
@@ -471,7 +501,7 @@ def main() -> None:
                 )
         modelo.learn(
             a.pasos - modelo.num_timesteps, reset_num_timesteps=False,
-            callback=[GuardaBuenas(), Registro(env, carpeta), *([PublicaVisitas(env, *arranques[:2])] if arranques else [])],
+            callback=[GuardaBuenas(), Registro(env, carpeta), *([ReparteArranques(env, *arranques[:2], a.curriculo)] if arranques else [])],
         )
         guarda(modelo, env, carpeta)
         modelo.save(carpeta / "final.zip")

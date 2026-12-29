@@ -41,6 +41,7 @@ def main() -> None:
     p.add_argument("--descubre", type=float, nargs="+", default=[0.0], help="igual: entrena cada semilla con cada valor")
     p.add_argument("--arranque", type=int, nargs=2, metavar=("DIA", "MOMENTO"), help="parte de las partidas empieza ahí. La sexta es 3")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
+    p.add_argument("--curriculo", type=float, nargs="+", default=[0.0], help="igual: entrena cada semilla con cada valor")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--desde", type=Path, help="carpeta de un entrenamiento del que partir")
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
@@ -48,8 +49,8 @@ def main() -> None:
 
     redes = {
         f"{a.nombre}{f'-f{foco * 100:.0f}' if len(a.foco) > 1 else ''}{f'-e{e * 100:g}' if len(a.entropia) > 1 else ''}"
-        f"{f'-d{d * 100:.0f}' if len(a.descubre) > 1 else ''}-s{s}": (s, foco, e, d)
-        for foco in a.foco for e in a.entropia for d in a.descubre for s in a.semillas
+        f"{f'-d{d * 100:.0f}' if len(a.descubre) > 1 else ''}{f'-c{c * 100:.0f}' if len(a.curriculo) > 1 else ''}-s{s}": (s, foco, e, d, c)
+        for foco in a.foco for e in a.entropia for d in a.descubre for c in a.curriculo for s in a.semillas
     }
     empezadas = [n for n in redes if (a.carpeta / n / "ultimo.pkl").exists()]
     if empezadas and not a.seguir:
@@ -64,11 +65,11 @@ def main() -> None:
         empezadas = list(redes)
 
     procesos = {}
-    for nombre, (semilla, foco, entropia, descubre) in redes.items():
+    for nombre, (semilla, foco, entropia, descubre, curriculo) in redes.items():
         orden = [
             sys.executable, str(Path(__file__).with_name("entrenar_curiosidad.py")), "--nombre", nombre,
             "--semilla", str(semilla), "--partidas", str(a.partidas), "--pasos", str(a.pasos),
-            "--hilos", str(a.hilos), "--foco", str(foco), "--entropia", str(entropia), "--descubre", str(descubre),
+            "--hilos", str(a.hilos), "--foco", str(foco), "--entropia", str(entropia), "--descubre", str(descubre), "--curriculo", str(curriculo),
             "--carpeta", str(a.carpeta), *(["--seguir"] if nombre in empezadas else []),
             *(["--arranque", *map(str, a.arranque), "--parte-arranque", str(a.parte_arranque)] if a.arranque else []),
         ]
