@@ -359,9 +359,9 @@ def recupera(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
     todo = pickle.loads((carpeta / "ultimo.pkl").read_bytes())
     modelo.set_parameters(io.BytesIO(todo["red"]), device=modelo.device)
     modelo.num_timesteps, modelo.rng_imita = todo["pasos"], todo["rng_imita"]
-    vars(modelo.memoria).update(todo["memoria"])
-    vars(modelo.hallazgos).update(todo.get("hallazgos", {}))
-    vars(modelo.avances).update(todo.get("avances", {}))
+    for memoria, nombre in ((modelo.memoria, "memoria"), (modelo.hallazgos, "hallazgos"), (modelo.avances, "avances")):
+        guardada = todo.get(nombre, {"partidas": [], "entradas": 0})
+        memoria.partidas, memoria.entradas = guardada["partidas"], guardada["entradas"]  # cuántas caben no: manda el código
     # Antes se ordenaban sin descuento. El retorno del primer paso se le parece lo bastante.
     modelo.hallazgos.partidas = [(p[0], min(p[1], float(p[4][0])), *p[2:]) for p in modelo.hallazgos.partidas]
     for memoria in (modelo.memoria, modelo.hallazgos):
