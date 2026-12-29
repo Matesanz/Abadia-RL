@@ -116,10 +116,12 @@ class AbadiaEnv(gym.Env):
             "pantallas_visitadas": len(self._pantallas),
             "zonas_abad": len(self._zonas_abad),
             "frases": self._frases,
+            "pergamino_leido": self._pergamino_leido,
         }
 
-    def _empieza(self) -> tuple[Any, dict[str, Any]]:
-        self._ultima_frase, self._pergamino_leido = NUM_FRASES, False
+    def _empieza(self, opciones: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        self._ultima_frase = opciones.get("ultima_frase", NUM_FRASES)
+        self._pergamino_leido = opciones.get("pergamino_leido", False)
         self._lee()
         self._pantallas = {(self._estado["planta"], self._estado["pantalla"])}
         self._progreso = progreso(self._estado)
@@ -127,7 +129,10 @@ class AbadiaEnv(gym.Env):
         return self.observador.observa(self._estado, self._personajes), self._info()
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
-        """`options={"partida": texto}` empieza desde una partida de `guarda()`."""
+        """`options={"partida": texto}` empieza desde una partida de `guarda()`.
+
+        El motor no guarda qué se ha oído: con `ultima_frase` y `pergamino_leido` se puede decir también.
+        """
         super().reset(seed=seed)
         _motor.reiniciar(int(self.np_random.integers(2**31)))
         if options and "partida" in options:
@@ -136,7 +141,7 @@ class AbadiaEnv(gym.Env):
             # El juego es casi determinista: esperar un rato al azar evita memorizar una partida.
             esperas = int(self.np_random.integers(self.max_esperas_iniciales + 1))
             _motor.paso(Accion.NADA, 2 * esperas)
-        return self._empieza()
+        return self._empieza(options or {})
 
     def step(self, action):
         antes = self._estado

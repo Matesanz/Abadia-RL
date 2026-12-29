@@ -75,6 +75,8 @@ uv run ejemplos/varias_semillas.py --nombre gen2 --desde modelos/prueba-s2 --sem
 
 Con `--foco 0 0.75` cada semilla se entrena dos veces: una imitando por igual todas sus partidas buenas y otra dedicando el 75 % de lo que imita a las que más lejos llegan. `--entropia 0.02 0.04` hace lo mismo con cuánto se empuja a la red a probar acciones distintas, y `--descubre 0 0.5` con cuánto imita lo que hicieron, tras su último avance, las partidas que más zonas nuevas pisaron.
 
+Con `--arranque 2 3` la mitad de las partidas de entrenamiento empieza en la sexta del día 2, desde donde llegaron las otras. La evaluación siempre es desde el principio.
+
 Para saber por qué una red pierde la misa de vísperas: `uv run ejemplos/por_que_misa.py modelos/gen2-s1/final.zip`.
 
 Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C y continúa con `--seguir`.

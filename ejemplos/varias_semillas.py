@@ -39,6 +39,8 @@ def main() -> None:
     p.add_argument("--foco", type=float, nargs="+", default=[0.0], help="con varios valores, entrena cada semilla con cada uno")
     p.add_argument("--entropia", type=float, nargs="+", default=[0.02], help="igual: entrena cada semilla con cada valor")
     p.add_argument("--descubre", type=float, nargs="+", default=[0.0], help="igual: entrena cada semilla con cada valor")
+    p.add_argument("--arranque", type=int, nargs=2, metavar=("DIA", "MOMENTO"), help="parte de las partidas empieza ahí. La sexta es 3")
+    p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--desde", type=Path, help="carpeta de un entrenamiento del que partir")
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
@@ -68,6 +70,7 @@ def main() -> None:
             "--semilla", str(semilla), "--partidas", str(a.partidas), "--pasos", str(a.pasos),
             "--hilos", str(a.hilos), "--foco", str(foco), "--entropia", str(entropia), "--descubre", str(descubre),
             "--carpeta", str(a.carpeta), *(["--seguir"] if nombre in empezadas else []),
+            *(["--arranque", *map(str, a.arranque), "--parte-arranque", str(a.parte_arranque)] if a.arranque else []),
         ]
         procesos[nombre] = subprocess.Popen(
             orden, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

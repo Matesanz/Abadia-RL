@@ -54,3 +54,42 @@ def test_el_hallazgo_que_mas_zonas_nuevas_pisa_va_primero_pero_manda_el_progreso
 
 def test_sin_zonas_nuevas_no_hay_hallazgo():
     assert not juega([[(0, 0, 0), (1, 10, 0), (1, -2, 0)]]).hallazgos.partidas
+
+
+class Reloj(ec.gym.Env):
+    """Una partida de mentira en la que cada paso avanza un momento del día."""
+
+    observation_space = action_space = ec.gym.spaces.Discrete(10)
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        self.t = int((options or {"partida": "0"})["partida"])
+        return self.t, {}
+
+    def guarda(self):
+        return str(self.t)
+
+    def step(self, accion):
+        self.t += 1
+        info = {"dia": 1, "momento": self.t, "expulsado": accion == 1, "ultima_frase": 12, "pergamino_leido": False}
+        return self.t, 0.0, False, False, info
+
+
+def test_las_avanzadas_empiezan_donde_llegaron_las_enteras(tmp_path):
+    entera, avanzada = (ec.Arranques(Reloj(), tmp_path, (1, 3), k, avanzada=k == 1) for k in range(2))
+    assert avanzada.reset(seed=0)[0] == 0  # aún no hay ninguna guardada
+    assert not avanzada.step(0)[4]["arrancada"]
+    entera.reset(seed=0)
+    for _ in range(5):
+        info = entera.step(0)[4]
+    assert not info["arrancada"] and [p.name for p in tmp_path.iterdir()] == ["0-0.json"]
+    assert avanzada.reset()[0] == 3
+    assert avanzada.step(0)[4]["arrancada"]
+
+
+def test_no_guarda_una_partida_expulsada(tmp_path):
+    entera = ec.Arranques(Reloj(), tmp_path, (1, 3), 0, avanzada=False)
+    entera.reset(seed=0)
+    for _ in range(5):
+        entera.step(1)
+    assert not list(tmp_path.iterdir())

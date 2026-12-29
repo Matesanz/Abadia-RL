@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import argparse
 import collections
+import functools
 import io
+import json
 import math
 import os
 import pickle
@@ -50,6 +52,54 @@ class OyeMisa(gym.Wrapper):
 def crea_partida() -> gym.Env:
     # La codificación de las frases es la original: una casilla por frase.
     return OyeMisa(gym.make("Abadia-v0", max_episode_steps=MAX_PASOS, observador=ObservadorVisible(15), recompensas=GENERAL))
+
+
+class Arranques(gym.Wrapper):
+    """Reparte el entrenamiento entre partidas enteras y partidas que empiezan en un momento avanzado.
+
+    Las enteras guardan en `carpeta` cómo están al llegar a `momento`, y las otras (`avanzada`)
+    empiezan desde una de esas al azar. Mientras no haya ninguna, empiezan desde el principio.
+    """
+
+    CABEN = 4  # por proceso: al llenarse se pisan las más antiguas
+
+    def __init__(self, env: gym.Env, carpeta: Path, momento: tuple[int, int], numero: int, avanzada: bool) -> None:
+        super().__init__(env)
+        self.carpeta, self.momento, self.numero, self.avanzada = carpeta, momento, numero, avanzada
+        self.guardadas = 0
+
+    def reset(self, *, seed=None, options=None):
+        obs, info = self.env.reset(seed=seed, options=options)
+        self.arrancada = self.guardada = False
+        if self.avanzada and (guardadas := sorted(self.carpeta.glob("*.json"))):
+            elegida = guardadas[self.env.unwrapped.np_random.integers(len(guardadas))]
+            obs, info = self.env.reset(options=json.loads(elegida.read_text()))
+            self.arrancada = True
+        return obs, info
+
+    def step(self, accion):
+        obs, r, terminada, cortada, info = self.env.step(accion)
+        llega = (info["dia"], info["momento"]) == self.momento and not info["expulsado"]
+        if llega and not self.avanzada and not self.guardada:
+            self.guardada = True
+            self._guarda(info)
+        info["arrancada"] = self.arrancada
+        return obs, r, terminada, cortada, info
+
+    def _guarda(self, info: dict) -> None:
+        opciones = {
+            "partida": self.env.unwrapped.guarda(),
+            "ultima_frase": info["ultima_frase"], "pergamino_leido": info["pergamino_leido"],
+        }
+        destino = self.carpeta / f"{self.numero}-{self.guardadas % self.CABEN}.json"
+        provisional = destino.with_suffix(".tmp")
+        provisional.write_text(json.dumps(opciones))
+        provisional.replace(destino)  # de golpe: otro proceso puede estar leyendo
+        self.guardadas += 1
+
+
+def crea_con_arranques(carpeta: Path, momento: tuple[int, int], numero: int, avanzada: bool) -> gym.Env:
+    return Arranques(crea_partida(), carpeta, momento, numero, avanzada)
 
 
 class Curiosidad(VecEnvWrapper):
@@ -260,7 +310,8 @@ class Registro(BaseCallback):
         self.curiosidad, self.carpeta, self.cada, self.guardar = curiosidad, carpeta, cada, guardar
 
     def _on_training_start(self) -> None:
-        self.finales: collections.deque = collections.deque(maxlen=50)
+        self.finales: collections.deque = collections.deque(maxlen=50)  # solo partidas enteras
+        self.arrancadas: collections.deque = collections.deque(maxlen=50)  # progreso de las otras
         self.momentos: collections.Counter = collections.Counter()
         self.t0, self.pasos0, self.ganada, self.misas = time.time(), self.num_timesteps, 0.0, 0
         self.sig = (self.num_timesteps // self.cada + 1) * self.cada
@@ -271,7 +322,9 @@ class Registro(BaseCallback):
             self.ganada += info["curiosidad"]
             if not info["expulsado"]:
                 self.momentos[info["dia"], info["momento"]] += 1
-            if fin:
+            if fin and info.get("arrancada"):
+                self.arrancadas.append(info["progreso"])
+            elif fin:
                 self.misas += info["misa"]
                 self.finales.append([info[c] for c in ("zonas", "pantallas_visitadas", "progreso", "obsequium")])
         if self.num_timesteps >= self.sig:
@@ -299,6 +352,7 @@ class Registro(BaseCallback):
             f" | memoria {len(memoria.partidas)}, "
             + (f"mejor {memoria.partidas[0][0]} ({memoria.punteras()} partidas)" if memoria.partidas else "mejor -")
             + (f", hallazgo {hallazgos[0][1]:.1f} y {hallazgos[-1][1]:.1f}" if (hallazgos := self.model.hallazgos.partidas) else "")
+            + (f" | arrancadas: progreso {np.mean(self.arrancadas):.2f}, el mejor {max(self.arrancadas)}" if self.arrancadas else "")
         )
         self.ganada = 0.0
         print(linea, flush=True)
@@ -308,11 +362,17 @@ class Registro(BaseCallback):
 
 def crea(
     partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0, entropia: float = 0.02,
-    descubre: float = 0.0,
+    descubre: float = 0.0, arranques: tuple[Path, tuple[int, int], float] | None = None,
 ) -> tuple[Curiosidad, PPOImita]:
     if tanda % partidas:
         raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
-    env = Curiosidad(PartidasParalelas([crea_partida] * partidas, CAMPOS))
+    creadores, campos = [crea_partida] * partidas, CAMPOS
+    if arranques:
+        guardadas, momento, parte = arranques
+        avanzadas = round(parte * partidas)
+        creadores = [functools.partial(crea_con_arranques, guardadas, momento, k, k < avanzadas) for k in range(partidas)]
+        campos = (*CAMPOS, "arrancada")
+    env = Curiosidad(PartidasParalelas(creadores, campos))
     # La tanda total no depende de cuántas partidas haya: la red aprende igual de a menudo.
     modelo = PPOImita(
         "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=3e-4,
@@ -334,6 +394,8 @@ def main() -> None:
     p.add_argument("--foco", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale solo de las partidas que más lejos llegan")
     p.add_argument("--entropia", type=float, default=0.02, help="cuánto se empuja a la red a probar acciones distintas")
     p.add_argument("--descubre", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale de las partidas que más zonas nuevas pisan tras su último avance")
+    p.add_argument("--arranque", type=int, nargs=2, metavar=("DIA", "MOMENTO"), help="parte de las partidas empieza ahí, desde donde llegaron las otras. La sexta es 3")
+    p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
     a = p.parse_args()
@@ -347,7 +409,11 @@ def main() -> None:
     carpeta.mkdir(parents=True, exist_ok=True)
 
     torch.set_num_threads(a.hilos)
-    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre)
+    arranques = None
+    if a.arranque:
+        (carpeta / "arranques").mkdir(exist_ok=True)
+        arranques = (carpeta.resolve() / "arranques", tuple(a.arranque), a.parte_arranque)
+    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques)
     try:
         if a.seguir:
             recupera(modelo, env, carpeta)
