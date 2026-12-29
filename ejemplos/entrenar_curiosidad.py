@@ -57,7 +57,7 @@ def crea_partida() -> gym.Env:
 class Arranques(gym.Wrapper):
     """Reparte el entrenamiento entre partidas enteras y partidas que empiezan en un momento avanzado.
 
-    Mientras dura `momento`, todas guardan en `carpeta` cómo están al pisar cada zona de 8x8 casillas,
+    Mientras dura uno de los `momentos`, todas guardan en `carpeta` cómo están al pisar cada zona de 8x8 casillas,
     y de cada zona queda la que antes llegó. Las `avanzada` empiezan en una de esas zonas, más a menudo
     en las poco visitadas (como Go-Explore, Ecoffet et al. 2021) o, según `curriculo`, en las que a veces
     acaban en un avance y a veces no (Florensa et al. 2017). Hasta que haya alguna, desde el principio.
@@ -65,13 +65,13 @@ class Arranques(gym.Wrapper):
 
     TARDE = 500  # pasos: más allá el juego ya debería haber avanzado, y esa partida no sirve para empezar
 
-    def __init__(self, env: gym.Env, carpeta: Path, momento: tuple[int, int], numero: int, avanzada: bool) -> None:
+    def __init__(self, env: gym.Env, carpeta: Path, momentos: list[tuple[int, int]], numero: int, avanzada: bool) -> None:
         super().__init__(env)
-        self.carpeta, self.momento, self.numero, self.avanzada = carpeta, momento, numero, avanzada
+        self.carpeta, self.momentos, self.numero, self.avanzada = carpeta, set(momentos), numero, avanzada
 
     def reset(self, *, seed=None, options=None):
         obs, info = self.env.reset(seed=seed, options=options)
-        self.arrancada, self.edad, self.pisadas = False, 0, set()
+        self.arrancada, self.ahora, self.edad, self.pisadas = False, None, 0, set()
         if self.avanzada and (guardadas := sorted(self.carpeta.glob("*.json"))):
             pesos = self.carpeta / "pesos"
             pesos = json.loads(pesos.read_text()) if pesos.exists() else {}
@@ -79,14 +79,17 @@ class Arranques(gym.Wrapper):
             p = p / p.sum() if p.any() else np.full(len(p), 1 / len(p))
             elegida = guardadas[self.env.unwrapped.np_random.choice(len(guardadas), p=p)]
             opciones = json.loads(elegida.read_text())
-            self.arrancada, self.edad = True, opciones.pop("edad")
+            self.arrancada, self.edad, self.ahora = True, opciones.pop("edad"), elegida.stem.split("-")[0]
             obs, info = self.env.reset(options=opciones)
         return obs, info
 
     def step(self, accion):
         obs, r, terminada, cortada, info = self.env.step(accion)
-        if (info["dia"], info["momento"]) == self.momento and not info["expulsado"]:
-            zona = zona_de_arranque(info["altura"] // 11, info["x"] >> 3, info["y"] >> 3)
+        if (info["dia"], info["momento"]) in self.momentos and not info["expulsado"]:
+            zona = zona_de(info)
+            ahora = zona.split("-")[0]
+            if ahora != self.ahora:
+                self.ahora, self.edad, self.pisadas = ahora, 0, set()
             if zona not in self.pisadas and self.edad < self.TARDE:
                 self.pisadas.add(zona)
                 self._guarda(zona, info)
@@ -105,8 +108,12 @@ class Arranques(gym.Wrapper):
         escribe_de_golpe(destino, json.dumps(opciones), self.numero)
 
 
-def zona_de_arranque(planta: int, x: int, y: int) -> str:
-    return f"{planta}-{x}-{y}"
+def nombre_de_zona(dia: int, momento: int, planta: int, x: int, y: int) -> str:
+    return f"{dia}.{momento}-{planta}-{x}-{y}"
+
+
+def zona_de(info: dict) -> str:
+    return nombre_de_zona(info["dia"], info["momento"], info["altura"] // 11, info["x"] >> 3, info["y"] >> 3)
 
 
 def escribe_de_golpe(destino: Path, texto: str, quien: int | str) -> None:
@@ -116,8 +123,8 @@ def escribe_de_golpe(destino: Path, texto: str, quien: int | str) -> None:
     provisional.replace(destino)
 
 
-def crea_con_arranques(carpeta: Path, momento: tuple[int, int], numero: int, avanzada: bool) -> gym.Env:
-    return Arranques(crea_partida(), carpeta, momento, numero, avanzada)
+def crea_con_arranques(carpeta: Path, momentos: list[tuple[int, int]], numero: int, avanzada: bool) -> gym.Env:
+    return Arranques(crea_partida(), carpeta, momentos, numero, avanzada)
 
 
 class Curiosidad(VecEnvWrapper):
@@ -155,6 +162,11 @@ class Curiosidad(VecEnvWrapper):
                 info["zonas"] = len(self._vistas[k])
                 self._vistas[k] = set()
         return obs, premios, fines, infos
+
+
+def tipo_compacto(tipo: np.dtype) -> np.dtype:
+    """La mitad de memoria para lo que se guarda: las observaciones son múltiplos de 1/255 y no pierden nada útil."""
+    return np.dtype(np.float16) if tipo == np.float32 else tipo
 
 
 class Memoria:
@@ -213,7 +225,7 @@ class PPOImita(PPO):
 
     def __init__(self, *args, **kw) -> None:
         super().__init__(*args, **kw)
-        self.memoria, self.hallazgos, self.avances = Memoria(), Memoria(), Memoria(cabe=100)
+        self.memoria, self.hallazgos, self.avances = Memoria(), Memoria(), Memoria(cabe=250)
         self.rng_imita = np.random.default_rng(self.seed)
         self.usado = 0.0
 
@@ -257,14 +269,14 @@ class GuardaBuenas(BaseCallback):
 
     Lo que juegan después, hasta la última zona nueva, va a los hallazgos: ahí puntúan las que más
     curiosidad ganan y antes, y así no se olvida un sitio encontrado antes de que sirva para avanzar.
-    Las que empezaron en un momento avanzado y avanzan van aparte, a los avances, y queda la más corta
-    de cada zona de salida: así se imita cómo llegar desde cualquier sitio, y no siempre desde el mismo.
+    Las que empezaron en un momento avanzado y avanzan van aparte, a los avances, solo hasta su primer
+    avance, y queda la más corta de cada zona de salida: así se imita cómo llegar desde cualquier sitio, y no siempre desde el mismo.
     """
 
     def _on_training_start(self) -> None:
         n, cajas = self.training_env.num_envs, self.training_env.observation_space.spaces
         # Un anillo del largo máximo de una partida: siempre cabe entera la que está en juego.
-        self.obs = {c: np.zeros((MAX_PASOS, n, *e.shape), e.dtype) for c, e in cajas.items()}
+        self.obs = {c: np.zeros((MAX_PASOS, n, *e.shape), tipo_compacto(e.dtype)) for c, e in cajas.items()}
         self.acciones = np.zeros((MAX_PASOS, n), np.int64)
         self.premios = np.zeros((MAX_PASOS, n), np.float32)
         self.curiosidad = np.zeros((MAX_PASOS, n), np.float32)
@@ -272,6 +284,7 @@ class GuardaBuenas(BaseCallback):
         self.inicio = np.zeros(n, np.int64)
         self.mejor: list = [None] * n  # (progreso, pasos hasta ese avance)
         self.salida: list = [None] * n  # zona en la que empezó
+        self.primero: list = [None] * n  # como `mejor`, pero de su primer avance
 
     def _on_step(self) -> bool:
         v, fila = self.locals, self.t % MAX_PASOS
@@ -284,8 +297,9 @@ class GuardaBuenas(BaseCallback):
             pasos = self.t + 1 - self.inicio[k]
             if self.mejor[k] is None:
                 self.mejor[k] = (info["progreso"], 0)
-                self.salida[k] = zona_de_arranque(info["altura"] // 11, info["x"] >> 3, info["y"] >> 3)
+                self.salida[k], self.primero[k] = zona_de(info), None
             elif info["progreso"] > self.mejor[k][0]:
+                self.primero[k] = self.primero[k] or (info["progreso"], pasos)
                 self.mejor[k] = (info["progreso"], pasos)
             if v["dones"][k]:
                 progreso, hasta = self.mejor[k]
@@ -293,9 +307,10 @@ class GuardaBuenas(BaseCallback):
                     i = np.arange(self.inicio[k], self.inicio[k] + hasta) % MAX_PASOS
                     self._mete(self.model.memoria, progreso, -hasta, i, k, self.premios[i, k])
                 if hasta and info.get("arrancada"):
-                    i = np.arange(self.inicio[k], self.inicio[k] + hasta) % MAX_PASOS
+                    llega, n = self.primero[k]
+                    i = np.arange(self.inicio[k], self.inicio[k] + n) % MAX_PASOS
                     premios = self.premios[i, k] + self.curiosidad[i, k]
-                    self._mete(self.model.avances, progreso, -hasta, i, k, premios, self.salida[k])
+                    self._mete(self.model.avances, llega, -n, i, k, premios, self.salida[k])
                 i = np.arange(self.inicio[k] + hasta, self.t + 1) % MAX_PASOS
                 i = i[: np.max(np.flatnonzero(self.curiosidad[i, k]), initial=-1) + 1]
                 if len(i):
@@ -331,6 +346,15 @@ def guarda(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
     provisional.replace(carpeta / "ultimo.pkl")
 
 
+def _al_primer_avance(p: tuple, gamma: float) -> tuple:
+    """Los avances de antes llegaban hasta el último, y todos salían de la sexta del día 2."""
+    _, _, obs, acciones, retornos, zona = p
+    premios = retornos - gamma * np.concatenate((retornos[1:], [0.0]))
+    n = int(np.argmax(premios > GENERAL.progreso / 2)) + 1
+    retornos = retornos[:n] - (retornos[n] if n < len(retornos) else 0.0) * gamma ** np.arange(n, 0, -1)
+    return 11, -n, {c: a[:n].copy() for c, a in obs.items()}, acciones[:n].copy(), retornos.astype(np.float32), f"2.3-{zona}"
+
+
 def recupera(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
     todo = pickle.loads((carpeta / "ultimo.pkl").read_bytes())
     modelo.set_parameters(io.BytesIO(todo["red"]), device=modelo.device)
@@ -342,6 +366,12 @@ def recupera(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
     modelo.hallazgos.partidas = [(p[0], min(p[1], float(p[4][0])), *p[2:]) for p in modelo.hallazgos.partidas]
     for memoria in (modelo.memoria, modelo.hallazgos):
         memoria.partidas = [(*p[:5], None) for p in memoria.partidas]  # antes no había clave
+    for memoria in (modelo.memoria, modelo.hallazgos, modelo.avances):
+        memoria.partidas = [
+            (*p[:2], {c: a.astype(tipo_compacto(a.dtype)) for c, a in p[2].items()}, *p[3:]) for p in memoria.partidas
+        ]
+    modelo.avances.partidas = [p if "." in p[5] else _al_primer_avance(p, modelo.gamma) for p in modelo.avances.partidas]
+    modelo.avances.partidas.sort(key=lambda p: p[:2], reverse=True)
     modelo.hallazgos.partidas.sort(key=lambda p: p[:2], reverse=True)
     curiosidad.conteos = todo["conteos"]
 
@@ -355,17 +385,16 @@ class ReparteArranques(BaseCallback):
 
     OLVIDO = 0.95  # lo que pesa cada intento anterior: la red cambia y lo viejo deja de valer
 
-    def __init__(self, curiosidad: Curiosidad, carpeta: Path, momento: tuple[int, int], curriculo: float) -> None:
+    def __init__(self, curiosidad: Curiosidad, carpeta: Path, momentos: list[tuple[int, int]], curriculo: float) -> None:
         super().__init__()
-        self.curiosidad, self.carpeta, self.momento, self.curriculo = curiosidad, carpeta, momento, curriculo
+        self.curiosidad, self.carpeta, self.momentos, self.curriculo = curiosidad, carpeta, set(momentos), curriculo
         self.inicio: dict[int, tuple[str, int]] = {}  # de cada partida avanzada en juego: zona y progreso
         self.intentos: dict[str, tuple[float, float]] = {}  # de cada zona: avances e intentos
 
     def _on_step(self) -> bool:
         for k, (fin, info) in enumerate(zip(self.locals["dones"], self.locals["infos"])):
             if info["arrancada"] and k not in self.inicio:
-                zona = zona_de_arranque(info["altura"] // 11, info["x"] >> 3, info["y"] >> 3)
-                self.inicio[k] = zona, info["progreso"]
+                self.inicio[k] = zona_de(info), info["progreso"]
             if fin and k in self.inicio:
                 zona, antes = self.inicio.pop(k)
                 avances, intentos = self.intentos.get(zona, (0.0, 0.0))
@@ -380,15 +409,20 @@ class ReparteArranques(BaseCallback):
     def _on_rollout_start(self) -> None:
         visitas: dict[str, int] = {}
         for (dia, momento, planta, x, y), n in self.curiosidad.conteos.items():
-            if (dia, momento) == self.momento:
-                zona = zona_de_arranque(planta, x >> 1, y >> 1)  # las de curiosidad son de 4x4
+            if (dia, momento) in self.momentos:
+                zona = nombre_de_zona(dia, momento, planta, x >> 1, y >> 1)  # las de curiosidad son de 4x4
                 visitas[zona] = max(visitas.get(zona, 0), n)
         zonas = [g.stem for g in self.carpeta.glob("*.json")]
         if not zonas:
             return
         raras = np.array([1 / math.sqrt(1 + visitas.get(z, 0)) for z in zonas])
         inciertas = np.array([self._incertidumbre(z) for z in zonas])
-        pesos = (1 - self.curriculo) * raras / raras.sum() + self.curriculo * inciertas / inciertas.sum()
+        de = np.array([z.split("-")[0] for z in zonas])
+        pesos = np.zeros(len(zonas))
+        for momento in set(de):  # a partes iguales entre los momentos a los que ya ha llegado
+            m = de == momento
+            pesos[m] = (1 - self.curriculo) * raras[m] / raras[m].sum() + self.curriculo * inciertas[m] / inciertas[m].sum()
+        pesos /= pesos.sum()
         escribe_de_golpe(self.carpeta / "pesos", json.dumps(dict(zip(zonas, pesos))), "principal")
 
 
@@ -452,16 +486,16 @@ class Registro(BaseCallback):
 
 def crea(
     partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0, entropia: float = 0.02,
-    descubre: float = 0.0, arranques: tuple[Path, tuple[int, int], float] | None = None,
+    descubre: float = 0.0, arranques: tuple[Path, list[tuple[int, int]], float] | None = None,
     tramos: float = 0.0,
 ) -> tuple[Curiosidad, PPOImita]:
     if tanda % partidas:
         raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
     creadores, campos = [crea_partida] * partidas, CAMPOS
     if arranques:
-        guardadas, momento, parte = arranques
+        guardadas, momentos, parte = arranques
         avanzadas = round(parte * partidas)
-        creadores = [functools.partial(crea_con_arranques, guardadas, momento, k, k < avanzadas) for k in range(partidas)]
+        creadores = [functools.partial(crea_con_arranques, guardadas, momentos, k, k < avanzadas) for k in range(partidas)]
         campos = (*CAMPOS, "arrancada")
     env = Curiosidad(PartidasParalelas(creadores, campos))
     # La tanda total no depende de cuántas partidas haya: la red aprende igual de a menudo.
@@ -485,7 +519,7 @@ def main() -> None:
     p.add_argument("--foco", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale solo de las partidas que más lejos llegan")
     p.add_argument("--entropia", type=float, default=0.02, help="cuánto se empuja a la red a probar acciones distintas")
     p.add_argument("--descubre", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale de las partidas que más zonas nuevas pisan tras su último avance")
-    p.add_argument("--arranque", type=int, nargs=2, metavar=("DIA", "MOMENTO"), help="parte de las partidas empieza ahí, en zonas a las que ya llegaron otras. La sexta es 3")
+    p.add_argument("--arranque", type=int, nargs="+", metavar="DIA MOMENTO", help="parte de las partidas empieza ahí, en zonas a las que ya llegaron otras. La sexta es 3. Admite varias parejas")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
     p.add_argument("--curriculo", type=float, default=0.0, help="de 0 a 1: con --arranque, cuánto se elige la zona por lo incierto que es avanzar desde ella")
     p.add_argument("--tramos", type=float, default=0.0, help="de 0 a 1: con --arranque, qué parte de lo que imita sale de las que avanzan, repartidas por zona de salida")
@@ -505,7 +539,7 @@ def main() -> None:
     arranques = None
     if a.arranque:
         (carpeta / "arranques").mkdir(exist_ok=True)
-        arranques = (carpeta.resolve() / "arranques", tuple(a.arranque), a.parte_arranque)
+        arranques = (carpeta.resolve() / "arranques", list(zip(a.arranque[::2], a.arranque[1::2], strict=True)), a.parte_arranque)
     env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques, a.tramos)
     try:
         if a.seguir:

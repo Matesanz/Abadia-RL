@@ -39,7 +39,7 @@ def main() -> None:
     p.add_argument("--foco", type=float, nargs="+", default=[0.0], help="con varios valores, entrena cada semilla con cada uno")
     p.add_argument("--entropia", type=float, nargs="+", default=[0.02], help="igual: entrena cada semilla con cada valor")
     p.add_argument("--descubre", type=float, nargs="+", default=[0.0], help="igual: entrena cada semilla con cada valor")
-    p.add_argument("--arranque", type=int, nargs=2, metavar=("DIA", "MOMENTO"), help="parte de las partidas empieza ahí. La sexta es 3")
+    p.add_argument("--arranque", type=int, nargs="+", metavar="DIA MOMENTO", help="parte de las partidas empieza ahí. La sexta es 3. Admite varias parejas")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
     p.add_argument("--curriculo", type=float, nargs="+", default=[0.0], help="igual: entrena cada semilla con cada valor")
     p.add_argument("--tramos", type=float, default=0.0, help="con --arranque, qué parte de lo que imita sale de las que avanzan, por zona de salida")
