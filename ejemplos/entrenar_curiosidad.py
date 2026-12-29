@@ -63,7 +63,7 @@ class Arranques(gym.Wrapper):
     acaban en un avance y a veces no (Florensa et al. 2017). Hasta que haya alguna, desde el principio.
     """
 
-    TARDE = 500  # pasos: más allá el juego ya debería haber avanzado, y esa partida no sirve para empezar
+    TARDE = 700  # pasos: más allá el juego ya debería haber avanzado, y esa partida no sirve para empezar
 
     def __init__(self, env: gym.Env, carpeta: Path, momentos: list[tuple[int, int]], numero: int, avanzada: bool) -> None:
         super().__init__(env)
