@@ -105,9 +105,17 @@ class Memoria:
         del self.partidas[self.cabe :]
         self.entradas += 1
 
-    def muestra(self, rng: np.random.Generator, n: int, dispositivo):
+    def punteras(self) -> int:
+        """Cuántas partidas llegan tan lejos como la mejor. Son las primeras de la lista."""
+        return sum(p[0] == self.partidas[0][0] for p in self.partidas)
+
+    def muestra(self, rng: np.random.Generator, n: int, dispositivo, foco: float = 0.0):
+        """`n` pasos al azar de todas las partidas, pero la fracción `foco` solo de las punteras."""
         finales = np.cumsum([len(p[3]) for p in self.partidas])
         i = rng.integers(finales[-1], size=n)
+        if foco:
+            k = round(foco * n)
+            i[:k] = rng.integers(finales[self.punteras() - 1], size=k)
         cual = np.searchsorted(finales, i, side="right")
         paso = i - np.concatenate(([0], finales[:-1]))[cual]
 
@@ -126,6 +134,7 @@ class PPOImita(PPO):
     """
 
     lotes, tam_lote = 8, 512
+    foco = 0.0  # qué parte de cada lote sale solo de las partidas que más lejos llegan
 
     def __init__(self, *args, **kw) -> None:
         super().__init__(*args, **kw)
@@ -145,7 +154,7 @@ class PPOImita(PPO):
         self.policy.set_training_mode(True)
         usados = []
         for _ in range(self.lotes):
-            obs, acciones, retornos = self.memoria.muestra(self.rng_imita, self.tam_lote, self.device)
+            obs, acciones, retornos = self.memoria.muestra(self.rng_imita, self.tam_lote, self.device, self.foco)
             valor, log_prob, _ = self.policy.evaluate_actions(obs, acciones)
             mejora = (retornos - valor.flatten()).clamp(0, 1).detach()
             self.policy.optimizer.zero_grad(set_to_none=True)
@@ -262,7 +271,8 @@ class Registro(BaseCallback):
             f" | últimas 50: zonas {media[0]:.0f} salas {media[1]:.1f} progreso {media[2]:.2f} obsequium {media[3]:.0f}"
             f" | más lejos: día {dia} momento {momento} ({self.momentos[dia, momento]:,} pasos), misas {self.misas}"
             f" | curiosidad {self.ganada:.0f}, zonas {len(self.curiosidad.conteos)}"
-            f" | memoria {len(memoria.partidas)}, mejor {memoria.partidas[0][0] if memoria.partidas else '-'}"
+            f" | memoria {len(memoria.partidas)}, "
+            + (f"mejor {memoria.partidas[0][0]} ({memoria.punteras()} partidas)" if memoria.partidas else "mejor -")
         )
         self.ganada = 0.0
         print(linea, flush=True)
@@ -270,7 +280,7 @@ class Registro(BaseCallback):
             f.write(linea + "\n")
 
 
-def crea(partidas: int, semilla: int, dispositivo: str, tanda: int = 8192) -> tuple[Curiosidad, PPOImita]:
+def crea(partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0) -> tuple[Curiosidad, PPOImita]:
     if tanda % partidas:
         raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
     env = Curiosidad(PartidasParalelas([crea_partida] * partidas, CAMPOS))
@@ -279,6 +289,7 @@ def crea(partidas: int, semilla: int, dispositivo: str, tanda: int = 8192) -> tu
         "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=3e-4,
         gamma=0.997, ent_coef=0.02, seed=semilla, device=dispositivo,
     )
+    modelo.foco = foco
     return env, modelo
 
 
@@ -291,6 +302,7 @@ def main() -> None:
     p.add_argument("--dispositivo", default="cpu", help="cpu o cuda")
     p.add_argument("--hilos", type=int, default=1, help="hilos de torch en la CPU")
     p.add_argument("--tanda", type=int, default=8192, help="pasos entre aprendizajes, sumando todas las partidas")
+    p.add_argument("--foco", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale solo de las partidas que más lejos llegan")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
     a = p.parse_args()
@@ -304,10 +316,18 @@ def main() -> None:
     carpeta.mkdir(parents=True, exist_ok=True)
 
     torch.set_num_threads(a.hilos)
-    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda)
+    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco)
     try:
         if a.seguir:
             recupera(modelo, env, carpeta)
+            if partidas := modelo.memoria.partidas:
+                pasos, n = [len(p[3]) for p in partidas], modelo.memoria.punteras()
+                parte = sum(pasos[:n]) / sum(pasos)
+                print(
+                    f"Sigue desde {modelo.num_timesteps:,} pasos. En la memoria, {n} de {len(partidas)} partidas llegan a"
+                    f" progreso {partidas[0][0]}: son el {a.foco + (1 - a.foco) * parte:.0%} de lo que imita"
+                    f" ({parte:.0%} sin foco)", flush=True,
+                )
         modelo.learn(
             a.pasos - modelo.num_timesteps, reset_num_timesteps=False,
             callback=[GuardaBuenas(), Registro(env, carpeta)],

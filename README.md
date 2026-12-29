@@ -73,6 +73,8 @@ Para entrenar por generaciones, elige la mejor y saca de ella las siguientes cop
 uv run ejemplos/varias_semillas.py --nombre gen2 --desde modelos/prueba-s2 --semillas 1 2 3 4 5 6 --partidas 64 --pasos 20000000
 ```
 
+Con `--foco 0 0.75` cada semilla se entrena dos veces: una imitando por igual todas sus partidas buenas y otra dedicando el 75 % de lo que imita a las que más lejos llegan.
+
 Para saber por qué una red pierde la misa de vísperas: `uv run ejemplos/por_que_misa.py modelos/gen2-s1/final.zip`.
 
 Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C y continúa con `--seguir`.
