@@ -38,14 +38,16 @@ def main() -> None:
     p.add_argument("--hilos", type=int, default=1, help="hilos de torch de cada red")
     p.add_argument("--foco", type=float, nargs="+", default=[0.0], help="con varios valores, entrena cada semilla con cada uno")
     p.add_argument("--entropia", type=float, nargs="+", default=[0.02], help="igual: entrena cada semilla con cada valor")
+    p.add_argument("--descubre", type=float, nargs="+", default=[0.0], help="igual: entrena cada semilla con cada valor")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--desde", type=Path, help="carpeta de un entrenamiento del que partir")
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
     a = p.parse_args()
 
     redes = {
-        f"{a.nombre}{f'-f{foco * 100:.0f}' if len(a.foco) > 1 else ''}{f'-e{e * 100:g}' if len(a.entropia) > 1 else ''}-s{s}": (s, foco, e)
-        for foco in a.foco for e in a.entropia for s in a.semillas
+        f"{a.nombre}{f'-f{foco * 100:.0f}' if len(a.foco) > 1 else ''}{f'-e{e * 100:g}' if len(a.entropia) > 1 else ''}"
+        f"{f'-d{d * 100:.0f}' if len(a.descubre) > 1 else ''}-s{s}": (s, foco, e, d)
+        for foco in a.foco for e in a.entropia for d in a.descubre for s in a.semillas
     }
     empezadas = [n for n in redes if (a.carpeta / n / "ultimo.pkl").exists()]
     if empezadas and not a.seguir:
@@ -60,11 +62,11 @@ def main() -> None:
         empezadas = list(redes)
 
     procesos = {}
-    for nombre, (semilla, foco, entropia) in redes.items():
+    for nombre, (semilla, foco, entropia, descubre) in redes.items():
         orden = [
             sys.executable, str(Path(__file__).with_name("entrenar_curiosidad.py")), "--nombre", nombre,
             "--semilla", str(semilla), "--partidas", str(a.partidas), "--pasos", str(a.pasos),
-            "--hilos", str(a.hilos), "--foco", str(foco), "--entropia", str(entropia),
+            "--hilos", str(a.hilos), "--foco", str(foco), "--entropia", str(entropia), "--descubre", str(descubre),
             "--carpeta", str(a.carpeta), *(["--seguir"] if nombre in empezadas else []),
         ]
         procesos[nombre] = subprocess.Popen(

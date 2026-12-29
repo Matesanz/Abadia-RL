@@ -73,7 +73,7 @@ Para entrenar por generaciones, elige la mejor y saca de ella las siguientes cop
 uv run ejemplos/varias_semillas.py --nombre gen2 --desde modelos/prueba-s2 --semillas 1 2 3 4 5 6 --partidas 64 --pasos 20000000
 ```
 
-Con `--foco 0 0.75` cada semilla se entrena dos veces: una imitando por igual todas sus partidas buenas y otra dedicando el 75 % de lo que imita a las que más lejos llegan. `--entropia 0.02 0.04` hace lo mismo con cuánto se empuja a la red a probar acciones distintas.
+Con `--foco 0 0.75` cada semilla se entrena dos veces: una imitando por igual todas sus partidas buenas y otra dedicando el 75 % de lo que imita a las que más lejos llegan. `--entropia 0.02 0.04` hace lo mismo con cuánto se empuja a la red a probar acciones distintas, y `--descubre 0 0.5` con cuánto imita lo que hicieron, tras su último avance, las partidas que más zonas nuevas pisaron.
 
 Para saber por qué una red pierde la misa de vísperas: `uv run ejemplos/por_que_misa.py modelos/gen2-s1/final.zip`.
 
