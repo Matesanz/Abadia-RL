@@ -1,7 +1,8 @@
-"""Hasta dónde llega un modelo: uv run ejemplos/evaluar.py modelos/prueba/final.zip"""
+"""Hasta dónde llega cada modelo: uv run ejemplos/evaluar.py modelos/prueba/final.zip"""
 
 import argparse
 import collections
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -11,35 +12,50 @@ from stable_baselines3 import PPO
 from abadia_rl.paralelo import PartidasParalelas
 
 MOMENTOS = ("noche", "prima", "tercia", "sexta", "nona", "vísperas", "completas")
+VISPERAS = 5
+SITIO_IGLESIA = (0x84, 0x4B)  # donde tiene que ponerse Guillermo en misa, en la planta baja
+
+
+def evalua(modelo: str | Path, partidas: int = 20, semilla: int = 50_000) -> str:
+    """Juega `partidas` y resume en una línea hasta dónde llegan."""
+    torch.manual_seed(1)
+    red = PPO.load(modelo, device="cpu")
+    env = PartidasParalelas([crea_partida] * partidas, CAMPOS)
+    env.seed(semilla)
+    obs = env.reset()
+    lejos, en_sitio, finales = [(1, 0)] * partidas, set(), {}
+    while len(finales) < partidas:
+        obs, _, fines, infos = env.step(red.predict(obs)[0])
+        for k in set(range(partidas)) - finales.keys():
+            i = infos[k]
+            if not i["expulsado"]:  # al expulsarlo el juego avanza el momento, y no cuenta
+                lejos[k] = max(lejos[k], (i["dia"], i["momento"]))
+                distancia = max(abs(i["x"] - SITIO_IGLESIA[0]), abs(i["y"] - SITIO_IGLESIA[1]))
+                if i["momento"] == VISPERAS and i["altura"] < 13 and distancia <= 2:
+                    en_sitio.add(k)
+            if fines[k]:
+                finales[k] = i
+    env.close()
+    momentos = ", ".join(
+        f"{n} hasta día {dia} {MOMENTOS[momento]}" for (dia, momento), n in sorted(collections.Counter(lejos).items())
+    )
+    misas = sum(i["misa"] for i in finales.values())
+    salas = np.mean([i["pantallas_visitadas"] for i in finales.values()])
+    return (
+        f"de {partidas} partidas: {momentos} | en su sitio de la iglesia en vísperas {len(en_sitio)}"
+        f" | oyen misa {misas} | {salas:.1f} salas"
+    )
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("modelo")
+    p.add_argument("modelos", nargs="+")
     p.add_argument("--partidas", type=int, default=20)
     p.add_argument("--semilla", type=int, default=50_000)
     a = p.parse_args()
-
-    torch.manual_seed(1)
     torch.set_num_threads(1)
-    modelo = PPO.load(a.modelo, device="cpu")
-    env = PartidasParalelas([crea_partida] * a.partidas, CAMPOS)
-    env.seed(a.semilla)
-    obs = env.reset()
-    lejos, finales = [(1, 0)] * a.partidas, {}
-    while len(finales) < a.partidas:
-        obs, _, fines, infos = env.step(modelo.predict(obs)[0])
-        for k in set(range(a.partidas)) - finales.keys():
-            if not infos[k]["expulsado"]:  # al expulsarlo el juego avanza el momento, y no cuenta
-                lejos[k] = max(lejos[k], (infos[k]["dia"], infos[k]["momento"]))
-            if fines[k]:
-                finales[k] = infos[k]
-    env.close()
-
-    for (dia, momento), n in sorted(collections.Counter(lejos).items()):
-        print(f"{n:>3} partidas llegan hasta: día {dia}, {MOMENTOS[momento]}")
-    for nombre, campo in (("misas empezadas", "misa"), ("salas", "pantallas_visitadas"), ("obsequium", "obsequium")):
-        print(f"{nombre}: {np.mean([i[campo] for i in finales.values()]):.2f} de media")
+    for modelo in a.modelos:
+        print(f"{modelo}: {evalua(modelo, a.partidas, a.semilla)}", flush=True)
 
 
 if __name__ == "__main__":

@@ -87,7 +87,9 @@ class PartidasParalelas(VecEnv):
     def __init__(self, crea: Sequence[Callable[[], gym.Env]], campos: Sequence[str]) -> None:
         n = len(crea)
         # Con fork los hijos heredarían los hilos de torch a medias.
-        ctx = mp.get_context("forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn")
+        ctx = mp.get_context("forkserver")
+        # Los hijos comparten las bibliotecas ya cargadas: 30 MB por partida en vez de 300.
+        ctx.set_forkserver_preload(["abadia_rl.paralelo"])
         espacio, acciones = _espacios(ctx, crea[0])
         self._cajas = _espacio_dict(espacio)
         self.campos = tuple(campos)

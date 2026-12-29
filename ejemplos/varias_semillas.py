@@ -1,0 +1,88 @@
+"""Entrena a la vez varias redes que solo se diferencian en la semilla, y al acabar las compara.
+
+    uv run ejemplos/varias_semillas.py --nombre prueba --semillas 1 2 3 4 --partidas 64
+
+Se puede parar con Ctrl+C y continuar después añadiendo --seguir a la misma orden.
+"""
+
+import argparse
+import contextlib
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import torch
+from evaluar import evalua
+
+
+def repite(proceso: subprocess.Popen, nombre: str) -> None:
+    for linea in proceso.stdout:
+        with contextlib.suppress(OSError):  # si se ha cerrado el terminal, hay que seguir leyendo
+            print(f"[{nombre}] {linea}", end="", flush=True)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--nombre", required=True, help="cada red se guarda en modelos/<nombre>-s<semilla>")
+    p.add_argument("--semillas", type=int, nargs="+", required=True)
+    p.add_argument("--partidas", type=int, default=64, help="partidas a la vez de cada red")
+    p.add_argument("--pasos", type=int, default=10_000_000, help="pasos de cada red")
+    p.add_argument("--hilos", type=int, default=1, help="hilos de torch de cada red")
+    p.add_argument("--carpeta", type=Path, default=Path("modelos"))
+    p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
+    a = p.parse_args()
+
+    redes = {f"{a.nombre}-s{s}": s for s in a.semillas}
+    empezadas = [n for n in redes if (a.carpeta / n / "ultimo.pkl").exists()]
+    if empezadas and not a.seguir:
+        raise SystemExit(f"Ya existen {', '.join(empezadas)}. Usa --seguir o cambia --nombre.")
+
+    procesos = {}
+    for nombre, semilla in redes.items():
+        orden = [
+            sys.executable, str(Path(__file__).with_name("entrenar_curiosidad.py")), "--nombre", nombre,
+            "--semilla", str(semilla), "--partidas", str(a.partidas), "--pasos", str(a.pasos),
+            "--hilos", str(a.hilos), "--carpeta", str(a.carpeta), *(["--seguir"] if nombre in empezadas else []),
+        ]
+        procesos[nombre] = subprocess.Popen(
+            orden, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            start_new_session=True,  # así Ctrl+C les llega una sola vez, desde aquí
+        )
+    lectores = [threading.Thread(target=repite, args=(p, n)) for n, p in procesos.items()]
+    for h in lectores:
+        h.start()
+
+    parado = False
+
+    def para(*_) -> None:
+        nonlocal parado
+        if not parado:
+            parado = True
+            for proceso in procesos.values():
+                if proceso.poll() is None:
+                    proceso.send_signal(signal.SIGINT)
+            with contextlib.suppress(OSError):
+                print("\nParando y guardando...", flush=True)
+
+    for aviso in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # el último, al cerrar el terminal
+        signal.signal(aviso, para)
+    for proceso in procesos.values():
+        proceso.wait()
+    for h in lectores:
+        h.join()
+    if parado:
+        raise SystemExit("Parado. Para continuar, repite la orden con --seguir.")
+
+    print("\nResultados")
+    torch.set_num_threads(1)
+    for nombre, proceso in procesos.items():
+        if proceso.returncode:
+            print(f"{nombre}: ha fallado, mira su error más arriba")
+        else:
+            print(f"{nombre}: {evalua(a.carpeta / nombre / 'final.zip')}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -60,7 +60,14 @@ uv run ejemplos/evaluar.py modelos/prueba/final.zip
 - Con Ctrl+C se para, y la misma orden con `--seguir` continúa desde ahí. También se guarda solo cada 500.000 pasos.
 - En `modelos/prueba/` quedan los modelos y `registro.txt`, con una línea cada 200.000 pasos.
 - `--partidas` cambia la velocidad, no cada cuánto aprende la red: siempre lo hace cada `--tanda` pasos (8.192) sumando todas las partidas.
-- Los resultados varían mucho según `--semilla`. Conviene probar varias.
+
+Los resultados varían mucho según la semilla. Para entrenar varias redes a la vez y compararlas al acabar:
+
+```bash
+uv run ejemplos/varias_semillas.py --nombre prueba --semillas 1 2 3 4 5 6 --partidas 64
+```
+
+Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C y continúa con `--seguir`.
 
 La recompensa es la general de `entrenar_curiosidad.py`: avanzar en la historia, conservar el obsequium y no perder, más la curiosidad por zonas nuevas y la imitación de sus propias partidas buenas.
 
