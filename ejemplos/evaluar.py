@@ -23,7 +23,7 @@ def evalua(modelo: str | Path, partidas: int = 20, semilla: int = 50_000) -> str
     env = PartidasParalelas([crea_partida] * partidas, CAMPOS)
     env.seed(semilla)
     obs = env.reset()
-    lejos, en_sitio, finales = [(1, 0)] * partidas, set(), {}
+    lejos, en_sitio, finales = [(1, 0)] * partidas, set(), {}  # cerca del sitio, aunque no sea la casilla exacta
     while len(finales) < partidas:
         obs, _, fines, infos = env.step(red.predict(obs)[0])
         for k in set(range(partidas)) - finales.keys():
@@ -42,8 +42,8 @@ def evalua(modelo: str | Path, partidas: int = 20, semilla: int = 50_000) -> str
     misas = sum(i["misa"] for i in finales.values())
     salas = np.mean([i["pantallas_visitadas"] for i in finales.values()])
     return (
-        f"de {partidas} partidas: {momentos} | en su sitio de la iglesia en vísperas {len(en_sitio)}"
-        f" | oyen misa {misas} | {salas:.1f} salas"
+        f"de {partidas} partidas: {momentos} | a 2 casillas o menos de su sitio en la iglesia {len(en_sitio)}"
+        f" | oyen «Oremos» {misas} | {salas:.1f} salas"
     )
 
 

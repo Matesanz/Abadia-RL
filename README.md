@@ -67,6 +67,14 @@ Los resultados varían mucho según la semilla. Para entrenar varias redes a la 
 uv run ejemplos/varias_semillas.py --nombre prueba --semillas 1 2 3 4 5 6 --partidas 64
 ```
 
+Para entrenar por generaciones, elige la mejor y saca de ella las siguientes copias. Cada una sigue por su lado y la original no se toca. `--pasos` es el total, contando los que ya llevaba:
+
+```bash
+uv run ejemplos/varias_semillas.py --nombre gen2 --desde modelos/prueba-s2 --semillas 1 2 3 4 5 6 --partidas 64 --pasos 20000000
+```
+
+Para saber por qué una red pierde la misa de vísperas: `uv run ejemplos/por_que_misa.py modelos/gen2-s1/final.zip`.
+
 Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C y continúa con `--seguir`.
 
 La recompensa es la general de `entrenar_curiosidad.py`: avanzar en la historia, conservar el obsequium y no perder, más la curiosidad por zonas nuevas y la imitación de sus propias partidas buenas.

@@ -2,11 +2,17 @@
 
     uv run ejemplos/varias_semillas.py --nombre prueba --semillas 1 2 3 4 --partidas 64
 
+Con --desde, todas empiezan como copias de un entrenamiento anterior, que no se toca. --pasos es el
+total, contando los que ya llevaba:
+
+    uv run ejemplos/varias_semillas.py --nombre gen2 --desde modelos/prueba-s2 --semillas 1 2 3 4 --pasos 20000000
+
 Se puede parar con Ctrl+C y continuar después añadiendo --seguir a la misma orden.
 """
 
 import argparse
 import contextlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -28,9 +34,10 @@ def main() -> None:
     p.add_argument("--nombre", required=True, help="cada red se guarda en modelos/<nombre>-s<semilla>")
     p.add_argument("--semillas", type=int, nargs="+", required=True)
     p.add_argument("--partidas", type=int, default=64, help="partidas a la vez de cada red")
-    p.add_argument("--pasos", type=int, default=10_000_000, help="pasos de cada red")
+    p.add_argument("--pasos", type=int, default=10_000_000, help="pasos de cada red, en total")
     p.add_argument("--hilos", type=int, default=1, help="hilos de torch de cada red")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
+    p.add_argument("--desde", type=Path, help="carpeta de un entrenamiento del que partir")
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
     a = p.parse_args()
 
@@ -38,6 +45,14 @@ def main() -> None:
     empezadas = [n for n in redes if (a.carpeta / n / "ultimo.pkl").exists()]
     if empezadas and not a.seguir:
         raise SystemExit(f"Ya existen {', '.join(empezadas)}. Usa --seguir o cambia --nombre.")
+    if a.desde and not (a.desde / "ultimo.pkl").exists():
+        raise SystemExit(f"No hay ningún entrenamiento en {a.desde}")
+    if a.desde:
+        for nombre in redes.keys() - set(empezadas):
+            (a.carpeta / nombre).mkdir(parents=True, exist_ok=True)
+            (a.carpeta / nombre / "origen.txt").write_text(f"{a.desde}\n")
+            shutil.copy2(a.desde / "ultimo.pkl", a.carpeta / nombre / "ultimo.pkl")
+        empezadas = list(redes)
 
     procesos = {}
     for nombre, semilla in redes.items():
@@ -81,7 +96,7 @@ def main() -> None:
         if proceso.returncode:
             print(f"{nombre}: ha fallado, mira su error más arriba")
         else:
-            print(f"{nombre}: {evalua(a.carpeta / nombre / 'final.zip')}", flush=True)
+            print(f"{nombre}: {evalua(a.carpeta / nombre / 'final.zip', 60)}", flush=True)
 
 
 if __name__ == "__main__":
