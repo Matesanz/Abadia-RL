@@ -280,14 +280,16 @@ class Registro(BaseCallback):
             f.write(linea + "\n")
 
 
-def crea(partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0) -> tuple[Curiosidad, PPOImita]:
+def crea(
+    partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0, entropia: float = 0.02
+) -> tuple[Curiosidad, PPOImita]:
     if tanda % partidas:
         raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
     env = Curiosidad(PartidasParalelas([crea_partida] * partidas, CAMPOS))
     # La tanda total no depende de cuántas partidas haya: la red aprende igual de a menudo.
     modelo = PPOImita(
         "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=3e-4,
-        gamma=0.997, ent_coef=0.02, seed=semilla, device=dispositivo,
+        gamma=0.997, ent_coef=entropia, seed=semilla, device=dispositivo,
     )
     modelo.foco = foco
     return env, modelo
@@ -303,6 +305,7 @@ def main() -> None:
     p.add_argument("--hilos", type=int, default=1, help="hilos de torch en la CPU")
     p.add_argument("--tanda", type=int, default=8192, help="pasos entre aprendizajes, sumando todas las partidas")
     p.add_argument("--foco", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale solo de las partidas que más lejos llegan")
+    p.add_argument("--entropia", type=float, default=0.02, help="cuánto se empuja a la red a probar acciones distintas")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
     a = p.parse_args()
@@ -316,7 +319,7 @@ def main() -> None:
     carpeta.mkdir(parents=True, exist_ok=True)
 
     torch.set_num_threads(a.hilos)
-    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco)
+    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia)
     try:
         if a.seguir:
             recupera(modelo, env, carpeta)
