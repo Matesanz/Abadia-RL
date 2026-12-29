@@ -14,22 +14,22 @@ ec = sys.modules["entrenar_curiosidad"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ec)
 
 
-def juega(partidas, arrancada=False):
+def juega(partidas, arrancada=False, salidas=(0, 0, 0)):
     """Pasa por GuardaBuenas partidas dadas como listas de (progreso, premio, curiosidad)."""
-    modelo = SimpleNamespace(memoria=ec.Memoria(), hallazgos=ec.Memoria(), gamma=1.0, _last_obs=None)
+    modelo = SimpleNamespace(memoria=ec.Memoria(), hallazgos=ec.Memoria(), avances=ec.Memoria(), gamma=1.0, _last_obs=None)
     guarda = ec.GuardaBuenas()
     guarda.model = modelo
     guarda.obs = {"x": np.zeros((ec.MAX_PASOS, 1, 1), np.float32)}
     guarda.acciones = np.zeros((ec.MAX_PASOS, 1), np.int64)
     guarda.premios = np.zeros((ec.MAX_PASOS, 1), np.float32)
     guarda.curiosidad = np.zeros((ec.MAX_PASOS, 1), np.float32)
-    guarda.t, guarda.inicio, guarda.mejor = 0, np.zeros(1, np.int64), [None]
-    for partida in partidas:
+    guarda.t, guarda.inicio, guarda.mejor, guarda.salida = 0, np.zeros(1, np.int64), [None], [None]
+    for partida, x0 in zip(partidas, salidas):
         for n, (progreso, premio, curiosidad) in enumerate(partida):
             modelo._last_obs = {"x": np.full((1, 1), n, np.float32)}
             guarda.locals = {
                 "actions": np.array([n]), "rewards": np.array([premio + curiosidad]),
-                "infos": [{"progreso": progreso, "curiosidad": curiosidad, "arrancada": arrancada}], "dones": np.array([n == len(partida) - 1]),
+                "infos": [{"progreso": progreso, "curiosidad": curiosidad, "arrancada": arrancada, "x": x0, "y": 0, "altura": 0}], "dones": np.array([n == len(partida) - 1]),
             }
             guarda._on_step()
     return modelo
@@ -37,9 +37,9 @@ def juega(partidas, arrancada=False):
 
 def test_los_hallazgos_empiezan_tras_el_ultimo_avance_y_acaban_en_la_ultima_zona_nueva():
     m = juega([[(0, 0, 1), (1, 10, 1), (1, 0, 0), (1, 0, 0.5), (1, 0, 0), (1, -2, 0)]])
-    [(progreso, orden, _, acciones, retornos)] = m.memoria.partidas
+    [(progreso, orden, _, acciones, retornos, _)] = m.memoria.partidas
     assert (progreso, orden, acciones.tolist(), retornos.tolist()) == (1, -2, [0, 1], [10, 10])
-    [(progreso, orden, obs, acciones, retornos)] = m.hallazgos.partidas
+    [(progreso, orden, obs, acciones, retornos, _)] = m.hallazgos.partidas
     assert (progreso, orden, acciones.tolist()) == (1, 0.5, [2, 3])
     assert obs["x"].ravel().tolist() == [2, 3] and retornos.tolist() == [0.5, 0.5]
 
@@ -114,11 +114,15 @@ def test_no_guarda_una_partida_expulsada(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_lo_que_avanza_una_arrancada_va_entero_a_los_hallazgos():
-    m = juega([[(1, 0, 0.5), (1, 0, 0), (2, 10, 0), (2, 0, 0)]], arrancada=True)
-    assert not m.memoria.partidas
-    [(progreso, orden, _, acciones, retornos)] = m.hallazgos.partidas
-    assert (progreso, orden, acciones.tolist(), retornos.tolist()) == (2, 0.5, [0, 1, 2], [10.5, 10, 10])
+def test_de_las_arrancadas_queda_el_avance_mas_corto_de_cada_zona():
+    corta = [(1, 0, 0.5), (2, 10, 0), (2, 0, 0)]
+    larga = [(1, 0, 0.5), (1, 0, 0), (2, 10, 0), (2, 0, 0)]
+    m = juega([larga, corta, larga], arrancada=True, salidas=(0, 0, 8))
+    assert not m.memoria.partidas and not m.hallazgos.partidas
+    assert [(p[0], p[1], p[5]) for p in m.avances.partidas] == [(2, -2, "0-0-0"), (2, -3, "0-1-0")]
+    assert m.avances.partidas[1][4].tolist() == [10.5, 10, 10]
+    m = juega([corta, larga], arrancada=True)
+    assert [p[1] for p in m.avances.partidas] == [-2]  # la más larga no la desplaza
 
 
 def test_los_arranques_prefieren_las_zonas_raras_y_las_inciertas(tmp_path):

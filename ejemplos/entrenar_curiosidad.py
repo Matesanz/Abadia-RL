@@ -163,12 +163,17 @@ class Memoria:
     def __init__(self, cabe: int = 40) -> None:
         self.cabe, self.partidas, self.entradas = cabe, [], 0
 
-    def mete(self, progreso: int, orden: float, obs: dict, acciones: np.ndarray, premios: np.ndarray, gamma: float) -> None:
+    def mete(self, progreso: int, orden: float, obs: dict, acciones: np.ndarray, premios: np.ndarray, gamma: float, clave: str | None = None) -> None:
+        """Con `clave`, solo queda la mejor partida de cada clave."""
+        if clave is not None:
+            if any(p[5] == clave and p[:2] >= (progreso, orden) for p in self.partidas):
+                return
+            self.partidas = [p for p in self.partidas if p[5] != clave]
         retornos, g = np.zeros(len(premios), np.float32), 0.0
         for t in range(len(premios) - 1, -1, -1):
             g = float(premios[t]) + gamma * g
             retornos[t] = g
-        self.partidas.append((progreso, orden, obs, acciones, retornos))
+        self.partidas.append((progreso, orden, obs, acciones, retornos, clave))
         self.partidas.sort(key=lambda p: p[:2], reverse=True)
         del self.partidas[self.cabe :]
         self.entradas += 1
@@ -204,15 +209,16 @@ class PPOImita(PPO):
     lotes, tam_lote = 8, 512
     foco = 0.0  # qué parte de cada lote sale solo de las partidas que más lejos llegan
     descubre = 0.0  # qué parte de cada lote sale de los hallazgos
+    tramos = 0.0  # y qué parte de los avances: la mejor partida avanzada de cada zona de salida
 
     def __init__(self, *args, **kw) -> None:
         super().__init__(*args, **kw)
-        self.memoria, self.hallazgos = Memoria(), Memoria()
+        self.memoria, self.hallazgos, self.avances = Memoria(), Memoria(), Memoria(cabe=100)
         self.rng_imita = np.random.default_rng(self.seed)
         self.usado = 0.0
 
     def _excluded_save_params(self) -> list[str]:
-        return [*super()._excluded_save_params(), "memoria", "hallazgos", "rng_imita"]
+        return [*super()._excluded_save_params(), "memoria", "hallazgos", "avances", "rng_imita"]
 
     def train(self) -> None:
         super().train()
@@ -220,12 +226,14 @@ class PPOImita(PPO):
             self._imita()
 
     def _lote(self):
-        n = round(self.descubre * self.tam_lote) if self.hallazgos.partidas else 0
-        partes = []
-        if n < self.tam_lote:
-            partes.append(self.memoria.muestra(self.rng_imita, self.tam_lote - n, self.device, self.foco))
-        if n:
-            partes.append(self.hallazgos.muestra(self.rng_imita, n, self.device))
+        partes, quedan = [], self.tam_lote
+        for memoria, parte in ((self.hallazgos, self.descubre), (self.avances, self.tramos)):
+            n = min(quedan, round(parte * self.tam_lote)) if memoria.partidas else 0
+            if n:
+                partes.append(memoria.muestra(self.rng_imita, n, self.device))
+                quedan -= n
+        if quedan:
+            partes.append(self.memoria.muestra(self.rng_imita, quedan, self.device, self.foco))
         obs, acciones, retornos = zip(*partes)
         return {c: torch.cat([o[c] for o in obs]) for c in obs[0]}, torch.cat(acciones), torch.cat(retornos)
 
@@ -249,8 +257,8 @@ class GuardaBuenas(BaseCallback):
 
     Lo que juegan después, hasta la última zona nueva, va a los hallazgos: ahí puntúan las que más
     curiosidad ganan y antes, y así no se olvida un sitio encontrado antes de que sirva para avanzar.
-    Las que empezaron en un momento avanzado solo van a los hallazgos, enteras si avanzan: la memoria
-    sigue enseñando la partida desde el principio.
+    Las que empezaron en un momento avanzado y avanzan van aparte, a los avances, y queda la más corta
+    de cada zona de salida: así se imita cómo llegar desde cualquier sitio, y no siempre desde el mismo.
     """
 
     def _on_training_start(self) -> None:
@@ -263,6 +271,7 @@ class GuardaBuenas(BaseCallback):
         self.t = 0
         self.inicio = np.zeros(n, np.int64)
         self.mejor: list = [None] * n  # (progreso, pasos hasta ese avance)
+        self.salida: list = [None] * n  # zona en la que empezó
 
     def _on_step(self) -> bool:
         v, fila = self.locals, self.t % MAX_PASOS
@@ -275,6 +284,7 @@ class GuardaBuenas(BaseCallback):
             pasos = self.t + 1 - self.inicio[k]
             if self.mejor[k] is None:
                 self.mejor[k] = (info["progreso"], 0)
+                self.salida[k] = zona_de_arranque(info["altura"] // 11, info["x"] >> 3, info["y"] >> 3)
             elif info["progreso"] > self.mejor[k][0]:
                 self.mejor[k] = (info["progreso"], pasos)
             if v["dones"][k]:
@@ -284,9 +294,10 @@ class GuardaBuenas(BaseCallback):
                     self._mete(self.model.memoria, progreso, -hasta, i, k, self.premios[i, k])
                 if hasta and info.get("arrancada"):
                     i = np.arange(self.inicio[k], self.inicio[k] + hasta) % MAX_PASOS
-                else:
-                    i = np.arange(self.inicio[k] + hasta, self.t + 1) % MAX_PASOS
-                    i = i[: np.max(np.flatnonzero(self.curiosidad[i, k]), initial=-1) + 1]
+                    premios = self.premios[i, k] + self.curiosidad[i, k]
+                    self._mete(self.model.avances, progreso, -hasta, i, k, premios, self.salida[k])
+                i = np.arange(self.inicio[k] + hasta, self.t + 1) % MAX_PASOS
+                i = i[: np.max(np.flatnonzero(self.curiosidad[i, k]), initial=-1) + 1]
                 if len(i):
                     gana = self.curiosidad[i, k]
                     # Con descuento: si no, ganan las que más tiempo dan vueltas al azar.
@@ -296,9 +307,11 @@ class GuardaBuenas(BaseCallback):
         self.t += 1
         return True
 
-    def _mete(self, memoria: Memoria, progreso: int, orden: float, i: np.ndarray, k: int, premios: np.ndarray) -> None:
+    def _mete(
+        self, memoria: Memoria, progreso: int, orden: float, i: np.ndarray, k: int, premios: np.ndarray, clave: str | None = None
+    ) -> None:
         obs = {c: a[i, k] for c, a in self.obs.items()}
-        memoria.mete(progreso, orden, obs, self.acciones[i, k], premios, self.model.gamma)
+        memoria.mete(progreso, orden, obs, self.acciones[i, k], premios, self.model.gamma, clave)
 
 
 def guarda(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
@@ -307,7 +320,8 @@ def guarda(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
     modelo.save(red)
     todo = {
         "red": red.getvalue(), "pasos": modelo.num_timesteps, "memoria": vars(modelo.memoria),
-        "hallazgos": vars(modelo.hallazgos), "rng_imita": modelo.rng_imita, "conteos": curiosidad.conteos,
+        "hallazgos": vars(modelo.hallazgos), "avances": vars(modelo.avances),
+        "rng_imita": modelo.rng_imita, "conteos": curiosidad.conteos,
     }
     provisional = carpeta / "ultimo.tmp"
     with provisional.open("wb") as f:
@@ -323,8 +337,11 @@ def recupera(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
     modelo.num_timesteps, modelo.rng_imita = todo["pasos"], todo["rng_imita"]
     vars(modelo.memoria).update(todo["memoria"])
     vars(modelo.hallazgos).update(todo.get("hallazgos", {}))
+    vars(modelo.avances).update(todo.get("avances", {}))
     # Antes se ordenaban sin descuento. El retorno del primer paso se le parece lo bastante.
     modelo.hallazgos.partidas = [(p[0], min(p[1], float(p[4][0])), *p[2:]) for p in modelo.hallazgos.partidas]
+    for memoria in (modelo.memoria, modelo.hallazgos):
+        memoria.partidas = [(*p[:5], None) for p in memoria.partidas]  # antes no había clave
     modelo.hallazgos.partidas.sort(key=lambda p: p[:2], reverse=True)
     curiosidad.conteos = todo["conteos"]
 
@@ -425,7 +442,7 @@ class Registro(BaseCallback):
             f" | memoria {len(memoria.partidas)}, "
             + (f"mejor {memoria.partidas[0][0]} ({memoria.punteras()} partidas)" if memoria.partidas else "mejor -")
             + (f", hallazgo {hallazgos[0][1]:.1f} y {hallazgos[-1][1]:.1f}" if (hallazgos := self.model.hallazgos.partidas) else "")
-            + (f" | arrancadas: progreso {np.mean(self.arrancadas):.2f}, el mejor {max(self.arrancadas)}" if self.arrancadas else "")
+            + (f" | arrancadas: progreso {np.mean(self.arrancadas):.2f}, el mejor {max(self.arrancadas)}, avanzan desde {len(self.model.avances.partidas)} zonas" if self.arrancadas else "")
         )
         self.ganada = 0.0
         print(linea, flush=True)
@@ -436,6 +453,7 @@ class Registro(BaseCallback):
 def crea(
     partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0, entropia: float = 0.02,
     descubre: float = 0.0, arranques: tuple[Path, tuple[int, int], float] | None = None,
+    tramos: float = 0.0,
 ) -> tuple[Curiosidad, PPOImita]:
     if tanda % partidas:
         raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
@@ -451,7 +469,7 @@ def crea(
         "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=3e-4,
         gamma=0.997, ent_coef=entropia, seed=semilla, device=dispositivo,
     )
-    modelo.foco, modelo.descubre = foco, descubre
+    modelo.foco, modelo.descubre, modelo.tramos = foco, descubre, tramos
     return env, modelo
 
 
@@ -470,6 +488,7 @@ def main() -> None:
     p.add_argument("--arranque", type=int, nargs=2, metavar=("DIA", "MOMENTO"), help="parte de las partidas empieza ahí, en zonas a las que ya llegaron otras. La sexta es 3")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
     p.add_argument("--curriculo", type=float, default=0.0, help="de 0 a 1: con --arranque, cuánto se elige la zona por lo incierto que es avanzar desde ella")
+    p.add_argument("--tramos", type=float, default=0.0, help="de 0 a 1: con --arranque, qué parte de lo que imita sale de las que avanzan, repartidas por zona de salida")
     p.add_argument("--carpeta", type=Path, default=Path("modelos"))
     p.add_argument("--seguir", action="store_true", help="continúa desde lo último guardado")
     a = p.parse_args()
@@ -487,7 +506,7 @@ def main() -> None:
     if a.arranque:
         (carpeta / "arranques").mkdir(exist_ok=True)
         arranques = (carpeta.resolve() / "arranques", tuple(a.arranque), a.parte_arranque)
-    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques)
+    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques, a.tramos)
     try:
         if a.seguir:
             recupera(modelo, env, carpeta)
