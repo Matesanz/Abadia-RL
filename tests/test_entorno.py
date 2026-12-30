@@ -1,3 +1,4 @@
+import re
 import warnings
 
 import gymnasium as gym
@@ -243,6 +244,24 @@ def test_una_partida_por_proceso(crea):
     crea()
     with pytest.raises(RuntimeError, match="Ya hay una partida"):
         AbadiaEnv()
+
+
+def test_no_paga_el_avance_de_la_expulsion(crea):
+    """En vísperas hay que ir a misa: si no, el abad lo echa y el juego pasa a completas."""
+    env = crea(max_esperas_iniciales=0)
+    env.reset(seed=0)
+    partida = re.sub(r"(?m)^4// momentoDia$", "5// momentoDia", env.guarda())
+    _, info = env.reset(options={"partida": partida})
+    assert info["momento"] == 5
+    total, terminado = 0.0, False
+    for _ in range(5_000):
+        _, r, terminado, _, info = env.step(Accion.NADA)
+        total += r
+        if terminado:
+            break
+    assert terminado and info["expulsado"] and info["momento"] == 6
+    assert info["progreso"] == 5
+    assert total < 0
 
 
 def test_progreso():

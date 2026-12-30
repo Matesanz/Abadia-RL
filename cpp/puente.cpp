@@ -34,6 +34,7 @@
 #include "ITimer.h"
 #include "InputHandler.h"
 #include "Vigasoco.h"
+#include "abadia/Abad.h"
 #include "abadia/Juego.h"
 #include "abadia/Logica.h"
 #include "abadia/MotorGrafico.h"
@@ -290,7 +291,8 @@ void reiniciar(unsigned semilla) {
   // Si se ha llegado a la pantalla final, hay que salir de ella con espacio.
   for (int i = 0; laLogica->haFracasado; i++) {
     if (i > 100000) throw std::runtime_error("el juego no sale de la pantalla final");
-    pulsa({P1_BUTTON1});
+    // La pantalla espera a que acabe la frase del marcador, y si alguien no deja de hablar no llega a salir. E reinicia igual.
+    pulsa({i < 1000 || i % 2 ? P1_BUTTON1 : KEYBOARD_E});
     frame();
     suelta();
     frame();
@@ -324,6 +326,7 @@ nb::dict estado() {
   d["momento"] = l->momentoDia;
   d["obsequium"] = l->obsequium;
   d["bonus"] = l->bonus;
+  d["expulsado"] = l->abad->estado == 0x0b;  // el abad va a por Guillermo para echarlo
   d["fracasado"] = l->haFracasado;
   d["completado"] = l->investigacionCompleta;
   d["pantalla"] = elJuego->motor->numPantalla;
