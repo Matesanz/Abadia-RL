@@ -77,6 +77,13 @@ Con `--foco 0 0.75` cada semilla se entrena dos veces: una imitando por igual to
 
 Con `--arranque 2 3` la mitad de las partidas de entrenamiento empieza en la sexta del día 2, en alguna zona a la que ya haya llegado la propia red, más a menudo en las poco visitadas. Con `--arranque 2 3 2 5` se reparten entre la sexta y las vísperas. Con `--curriculo 0.5` también cuenta que desde esa zona a veces avance y a veces no, y con `--tramos 0.5` la mitad de lo que imita sale de las que avanzan, repartidas por zona de salida. La evaluación siempre es desde el principio.
 
+Para seguir con una red más grande sin empezar de cero, primero se le enseña a copiar a la entrenada y luego se parte de ella con las mismas neuronas:
+
+```bash
+uv run ejemplos/copia_red.py --desde modelos/gen2-s1 --nombre gen2-s1-256 --neuronas 256 --arranque 2 3
+uv run ejemplos/varias_semillas.py --nombre gen3 --desde modelos/gen2-s1-256 --neuronas 256 --dispositivo cuda --semillas 1 2 --partidas 32 --pasos 30000000
+```
+
 Para saber por qué una red pierde la misa de vísperas: `uv run ejemplos/por_que_misa.py modelos/gen2-s1/final.zip`.
 
 Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C y continúa con `--seguir`.
