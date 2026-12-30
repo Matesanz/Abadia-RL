@@ -4,6 +4,10 @@
 
 En la primera ronda juega la entrenada. En las siguientes juega la nueva y la entrenada le dice qué habría hecho
 (DAgger, Ross et al. 2011): así aprende también a salir de los sitios a los que la llevan sus propios errores.
+
+Con --relevo aprende de varias a la vez, cada una en los momentos que mejor juega:
+
+    python ejemplos/copia_red.py --desde modelos/gen30-s1 --nombre dos-en-una --neuronas 256 --maestra modelos/gen28-s1 --relevo 5.4=modelos/gen30-s1
 """
 
 import argparse
@@ -20,13 +24,31 @@ from entrenar_curiosidad import crea, tipo_compacto
 from stable_baselines3 import PPO
 
 
-def juega(env, obs: dict, actor, maestra, pasos: int, datos: list) -> dict:
-    """Juega `actor` y apunta lo que ve con las probabilidades y el valor que le da `maestra`."""
+class Maestras:
+    """Una red entrenada, con otras que la relevan en algunos momentos del día."""
+
+    def __init__(self, principal: Path, relevos: dict[tuple[int, int], Path], temperatura: float) -> None:
+        self.temperatura = temperatura
+        self.principal = PPO.load(principal / "final.zip", device="cpu").policy
+        self.relevos = {m: PPO.load(c / "final.zip", device="cpu").policy for m, c in relevos.items()}
+
+    def __call__(self, obs: dict) -> tuple[torch.Tensor, torch.Tensor]:
+        entrada, _ = self.principal.obs_to_tensor(obs)
+        quiere, valor = self.principal.get_distribution(entrada).distribution.logits, self.principal.predict_values(entrada)
+        dias, momentos = np.rint(obs["estado"][:, 23] * 7), obs["estado"][:, 24:31].argmax(1)
+        for (dia, momento), red in self.relevos.items():
+            if (toca := (dias == dia) & (momentos == momento)).any():
+                parte, _ = red.obs_to_tensor({c: v[toca] for c, v in obs.items()})
+                quiere[toca], valor[toca] = red.get_distribution(parte).distribution.logits, red.predict_values(parte)
+        return (quiere / self.temperatura).log_softmax(1), valor
+
+
+def juega(env, obs: dict, actor, maestra: Maestras, pasos: int, datos: list) -> dict:
+    """Juega `actor`, o las maestras si no hay, y apunta lo que ve con las probabilidades y el valor que le da `maestra`."""
     for _ in range(pasos // env.num_envs):
         with torch.no_grad():
-            entrada, _ = maestra.obs_to_tensor(obs)
-            quiere, valor = maestra.get_distribution(entrada).distribution.logits, maestra.predict_values(entrada)
-            juega_con = quiere if actor is maestra else actor.get_distribution(actor.obs_to_tensor(obs)[0]).distribution.logits
+            quiere, valor = maestra(obs)
+            juega_con = quiere if actor is None else actor.get_distribution(actor.obs_to_tensor(obs)[0]).distribution.logits
             acciones = torch.distributions.Categorical(logits=juega_con).sample().cpu().numpy()
         guardada = {c: a.astype(tipo_compacto(a.dtype)) for c, a in obs.items()}
         datos.append((guardada, quiere.cpu().numpy(), valor.cpu().numpy()[:, 0]))
@@ -67,6 +89,9 @@ def main() -> None:
     p.add_argument("--nombre", required=True)
     p.add_argument("--neuronas", type=int, required=True, help="por capa")
     p.add_argument("--arranque", type=int, nargs="+", default=[], metavar="DIA MOMENTO", help="la mitad de las partidas empieza ahí, donde ya llegó la entrenada")
+    p.add_argument("--maestra", type=Path, help="carpeta de la red a la que copia. Si no se dice, la de --desde, de la que siempre salen las partidas buenas y los arranques")
+    p.add_argument("--relevo", nargs="+", default=[], metavar="DIA.MOMENTO=CARPETA", help="en ese momento copia a otra red")
+    p.add_argument("--temperatura", type=float, default=1.0, help="menos de 1: copia a las maestras jugando con menos azar")
     p.add_argument("--rondas", type=int, default=4)
     p.add_argument("--pasos", type=int, default=400_000, help="por ronda")
     p.add_argument("--segundos", type=float, default=60, help="de aprendizaje por ronda")
@@ -82,10 +107,14 @@ def main() -> None:
         arranques = ((carpeta / "arranques").resolve(), list(zip(a.arranque[::2], a.arranque[1::2], strict=True)), 0.5)
     env, modelo = crea(64, 0, "cpu", arranques=arranques, neuronas=a.neuronas)
     try:
-        maestra, alumna = PPO.load(a.desde / "final.zip", device="cpu").policy, modelo.policy
+        relevos = {tuple(map(int, m.split("."))): Path(c) for m, c in (r.split("=") for r in a.relevo)}
+        maestra, alumna = Maestras(a.maestra or a.desde, relevos, a.temperatura), modelo.policy
+        anterior = PPO.load(a.desde / "final.zip", device="cpu").policy.state_dict()
+        if all(v.shape == anterior[c].shape for c, v in alumna.state_dict().items()):
+            alumna.load_state_dict(anterior)  # del mismo tamaño: no hace falta empezar de cero
         obs, datos = env.reset(), []
         for ronda in range(a.rondas):
-            obs = juega(env, obs, alumna if ronda else maestra, maestra, a.pasos, datos)
+            obs = juega(env, obs, alumna if ronda else None, maestra, a.pasos, datos)
             alumna.to(a.dispositivo)
             print(f"Ronda {ronda + 1}, {aprende(alumna, datos, a.segundos, a.dispositivo)}", flush=True)
             alumna.to("cpu")
@@ -97,7 +126,7 @@ def main() -> None:
     todo = pickle.loads((a.desde / "ultimo.pkl").read_bytes())
     todo["red"] = red.getvalue()
     (carpeta / "ultimo.pkl").write_bytes(pickle.dumps(todo))
-    (carpeta / "origen.txt").write_text(f"copia de {a.desde} con {a.neuronas} neuronas por capa\n")
+    (carpeta / "origen.txt").write_text(f"copia de {a.maestra or a.desde} con {a.neuronas} neuronas por capa {' '.join(a.relevo)}, lo demás de {a.desde}\n")
     modelo.save(carpeta / "final.zip")
 
 

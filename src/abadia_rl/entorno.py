@@ -91,6 +91,8 @@ class AbadiaEnv(gym.Env):
         self._frases: list[int] = []
         self._ultima_frase = NUM_FRASES
         self._pergamino_leido = False
+        self._ahora: tuple[int, int] | None = None
+        self._pasos_momento = 0  # cuántos lleva el momento del día
         self._pantallas: set[tuple[int, int]] = set()
 
         _motor.iniciar(str(datos.comprueba()))
@@ -104,6 +106,10 @@ class AbadiaEnv(gym.Env):
         if self._frases:
             self._ultima_frase = self._frases[-1]
             self._pergamino_leido |= 0 in self._frases  # la frase 0 es la del pergamino
+        ahora = self._estado["dia"], self._estado["momento"]
+        self._pasos_momento = self._pasos_momento + 1 if ahora == self._ahora else 0
+        self._ahora = ahora
+        self._estado["pasos_momento"] = self._pasos_momento
         self._estado["ultima_frase"] = self._ultima_frase
         self._estado["numero_leido"] = self._estado["numero_romano"] if self._pergamino_leido else 0
 
@@ -122,7 +128,9 @@ class AbadiaEnv(gym.Env):
     def _empieza(self, opciones: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
         self._ultima_frase = opciones.get("ultima_frase", NUM_FRASES)
         self._pergamino_leido = opciones.get("pergamino_leido", False)
+        self._ahora = None
         self._lee()
+        self._pasos_momento = self._estado["pasos_momento"] = opciones.get("pasos_momento", 0)
         self._pantallas = {(self._estado["planta"], self._estado["pantalla"])}
         self._progreso = progreso(self._estado)
         self._zonas_abad, self._frases_guion, self._bronca = set(), set(), 0
@@ -132,6 +140,7 @@ class AbadiaEnv(gym.Env):
         """`options={"partida": texto}` empieza desde una partida de `guarda()`.
 
         El motor no guarda qué se ha oído: con `ultima_frase` y `pergamino_leido` se puede decir también.
+        Tampoco cuánto lleva el momento del día, que se dice con `pasos_momento`.
         """
         super().reset(seed=seed)
         _motor.reiniciar(int(self.np_random.integers(2**31)))

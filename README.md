@@ -84,6 +84,15 @@ uv run ejemplos/copia_red.py --desde modelos/gen2-s1 --nombre gen2-s1-256 --neur
 uv run ejemplos/varias_semillas.py --nombre gen3 --desde modelos/gen2-s1-256 --neuronas 256 --dispositivo cuda --semillas 1 2 --partidas 32 --pasos 30000000
 ```
 
+La copia también puede juntar en una sola red lo que hacen mejor varias (`--maestra` y `--relevo`, explicados en `copia_red.py --help`).
+
+La red no tiene memoria y no sabe cuánto lleva el momento del día. Con `--reloj` lo ve; a una ya entrenada se le añade sin que cambie cómo juega:
+
+```bash
+uv run ejemplos/anade_reloj.py --desde modelos/gen3-s1 --nombre gen3-s1-reloj --neuronas 256
+uv run ejemplos/varias_semillas.py --nombre gen4 --desde modelos/gen3-s1-reloj --neuronas 256 --reloj --semillas 1 2 --pasos 40000000
+```
+
 Para saber por qué una red pierde la misa de vísperas: `uv run ejemplos/por_que_misa.py modelos/gen2-s1/final.zip`.
 
 Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C y continúa con `--seguir`.

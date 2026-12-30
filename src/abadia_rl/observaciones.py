@@ -25,7 +25,9 @@ ALCANCE = 40  # lo más lejos, en casillas, que algo puede verse
 #  23 día                           93 número del pergamino, si se ha leído (3)
 #  24 momento del día (7)           96 los otros 7 personajes: visible, x, y, orientación (4)
 #                                  145 los 8 objetos: visible en el suelo, x, y
+#                                  169 con `reloj`, cuánto lleva el momento del día
 TAM_ESTADO = 169
+RELOJ = 1000  # pasos que son un 1 en el reloj. Una nona dura 640
 
 # Casilla delantera derecha del cuerpo respecto a (x, y), para cada orientación.
 _DELANTERA_DERECHA = ((0, 0), (0, -1), (-1, -1), (-1, 0))
@@ -58,21 +60,24 @@ class ObservadorVisible:
     Con `ventana=n` (impar) las casillas son un cuadro de n×n centrado en Guillermo y girado
     para que siempre mire hacia arriba; las posiciones y orientaciones de los demás se giran
     igual. Con `ventana=None` es la sala entera, 24×24 y sin girar.
+
+    Con `reloj` añade cuántos pasos lleva el momento del día. No sale en pantalla, pero quien juega lo intuye,
+    y sin él la red, que no tiene memoria, no distingue si acaba de empezar o está a punto de acabar.
     """
 
     necesita_imagen = False
 
-    def __init__(self, ventana: int | None = 15) -> None:
+    def __init__(self, ventana: int | None = 15, reloj: bool = False) -> None:
         if ventana is not None and (ventana < 1 or ventana % 2 == 0):
             raise ValueError("ventana debe ser un número impar positivo, o None para la sala entera")
-        self.ventana = ventana
+        self.ventana, self.reloj = ventana, reloj
         self._cruda = np.zeros((LADO_SALA, LADO_SALA), np.uint8)
         self._objetos = np.zeros((NUM_OBJETOS, 3), np.int32)
         lado = ventana or LADO_SALA
         self.espacio = spaces.Dict(
             {
                 "casillas": spaces.Box(-1, 3, (2, lado, lado), np.int8),
-                "estado": spaces.Box(-1.0, 1.0, (TAM_ESTADO,), np.float32),
+                "estado": spaces.Box(-1.0, 1.0, (TAM_ESTADO + reloj,), np.float32),
             }
         )
 
@@ -136,7 +141,9 @@ class ObservadorVisible:
             return dx / ALCANCE, dy / ALCANCE
 
         # Casi todo es cero: solo se escriben los demás valores.
-        v = np.zeros(TAM_ESTADO, np.float32)
+        v = np.zeros(TAM_ESTADO + self.reloj, np.float32)
+        if self.reloj:
+            v[TAM_ESTADO] = estado["pasos_momento"] / RELOJ
         v[0:3] = gx / 255, gy / 255, altura / 255
         v[3 + orientacion] = 1
         v[7:15] = _bits(objetos, 8)

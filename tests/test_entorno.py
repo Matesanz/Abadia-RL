@@ -267,3 +267,26 @@ def test_no_paga_el_avance_de_la_expulsion(crea):
 def test_progreso():
     e = {"dia": 2, "momento": 3, "bonus": 0b101, "completado": False}
     assert progreso(e) == 7 + 3 + 8
+
+
+def test_el_reloj_cuenta_lo_que_lleva_el_momento(crea):
+    env = crea(observador=ObservadorVisible(15, reloj=True))
+    obs, _ = env.reset(seed=0)
+    assert env.observation_space.contains(obs) and obs["estado"][-1] == 0
+    for n in range(1, 4):
+        assert env.step(0)[0]["estado"][-1] == pytest.approx(n / 1000)
+    guardada = env.guarda()
+    obs, _ = env.reset(seed=0, options={"partida": guardada, "pasos_momento": 3})
+    assert obs["estado"][-1] == pytest.approx(0.003)
+    assert env.step(0)[0]["estado"][-1] == pytest.approx(0.004)
+    antes = None
+    env.reset(seed=0)
+    for _ in range(3000):
+        obs, _, fin, _, info = env.step(0)
+        ahora = info["dia"], info["momento"]
+        if antes not in (None, ahora):
+            assert obs["estado"][-1] == 0
+            break
+        antes = ahora
+        if fin:
+            pytest.fail("la partida acaba sin cambiar de momento")
