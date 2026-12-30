@@ -225,7 +225,7 @@ class PPOImita(PPO):
 
     def __init__(self, *args, **kw) -> None:
         super().__init__(*args, **kw)
-        self.memoria, self.hallazgos, self.avances = Memoria(cabe=25), Memoria(), Memoria(cabe=450)
+        self.memoria, self.hallazgos, self.avances = Memoria(cabe=25), Memoria(), Memoria(cabe=900)
         self.rng_imita = np.random.default_rng(self.seed)
         self.usado = 0.0
 
