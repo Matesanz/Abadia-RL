@@ -54,6 +54,10 @@ def crea_partida(reloj: bool = False) -> gym.Env:
     return OyeMisa(gym.make("Abadia-v0", max_episode_steps=MAX_PASOS, observador=ObservadorVisible(15, reloj), recompensas=GENERAL))
 
 
+def ve_el_reloj(red: PPO) -> bool:
+    return red.observation_space["estado"] == ObservadorVisible(15, reloj=True).espacio["estado"]
+
+
 class Arranques(gym.Wrapper):
     """Reparte el entrenamiento entre partidas enteras y partidas que empiezan en un momento avanzado.
 
