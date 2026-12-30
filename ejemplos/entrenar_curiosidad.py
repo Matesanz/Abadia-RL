@@ -30,7 +30,7 @@ from abadia_rl.paralelo import PartidasParalelas
 
 # Sin premios a medida: solo avanzar en la historia, conservar el obsequium y no perder.
 GENERAL = Recompensas(pantalla_nueva=0.0, zona_abad=0.0, frase_guion=0.0)
-MAX_PASOS = 5_000  # por partida
+MAX_PASOS = 10_000  # por partida. En los dos primeros días y medio ya se van casi 5.000
 CAMPOS = ("dia", "momento", "x", "y", "altura", "expulsado", "progreso", "obsequium", "pantallas_visitadas", "misa")
 FRASE_MISA = 23  # «Oremos»
 
@@ -225,7 +225,7 @@ class PPOImita(PPO):
 
     def __init__(self, *args, **kw) -> None:
         super().__init__(*args, **kw)
-        self.memoria, self.hallazgos, self.avances = Memoria(), Memoria(), Memoria(cabe=250)
+        self.memoria, self.hallazgos, self.avances = Memoria(), Memoria(), Memoria(cabe=350)
         self.rng_imita = np.random.default_rng(self.seed)
         self.usado = 0.0
 
@@ -264,6 +264,20 @@ class PPOImita(PPO):
         self.usado = float(np.mean(usados))
 
 
+class EnJuego:
+    """Los pasos de la partida en juego. Crece con ella: casi todas acaban mucho antes del máximo."""
+
+    def __init__(self, muestra: dict[str, np.ndarray]) -> None:
+        self.pasos, self.columnas = 0, {c: np.empty((256, *a.shape), a.dtype) for c, a in muestra.items()}
+
+    def mete(self, fila: dict[str, np.ndarray]) -> None:
+        if self.pasos == len(self.columnas["premio"]):
+            self.columnas = {c: np.concatenate((a, np.empty_like(a))) for c, a in self.columnas.items()}
+        for c, a in self.columnas.items():
+            a[self.pasos] = fila[c]
+        self.pasos += 1
+
+
 class GuardaBuenas(BaseCallback):
     """Pasa a la memoria las partidas que avanzan en la historia, hasta su último avance.
 
@@ -274,27 +288,23 @@ class GuardaBuenas(BaseCallback):
     """
 
     def _on_training_start(self) -> None:
-        n, cajas = self.training_env.num_envs, self.training_env.observation_space.spaces
-        # Un anillo del largo máximo de una partida: siempre cabe entera la que está en juego.
-        self.obs = {c: np.zeros((MAX_PASOS, n, *e.shape), tipo_compacto(e.dtype)) for c, e in cajas.items()}
-        self.acciones = np.zeros((MAX_PASOS, n), np.int64)
-        self.premios = np.zeros((MAX_PASOS, n), np.float32)
-        self.curiosidad = np.zeros((MAX_PASOS, n), np.float32)
-        self.t = 0
-        self.inicio = np.zeros(n, np.int64)
+        n = self.training_env.num_envs
+        self.jugadas: list = [None] * n
         self.mejor: list = [None] * n  # (progreso, pasos hasta ese avance)
         self.salida: list = [None] * n  # zona en la que empezó
         self.primero: list = [None] * n  # como `mejor`, pero de su primer avance
 
     def _on_step(self) -> bool:
-        v, fila = self.locals, self.t % MAX_PASOS
-        for c, a in self.obs.items():
-            a[fila] = self.model._last_obs[c]
-        self.acciones[fila] = v["actions"]
+        v = self.locals
         for k, info in enumerate(v["infos"]):
-            self.premios[fila, k] = v["rewards"][k] - info["curiosidad"]
-            self.curiosidad[fila, k] = info["curiosidad"]
-            pasos = self.t + 1 - self.inicio[k]
+            fila = {c: a[k].astype(tipo_compacto(a.dtype)) for c, a in self.model._last_obs.items()} | {
+                "accion": np.int64(v["actions"][k]), "premio": np.float32(v["rewards"][k] - info["curiosidad"]),
+                "curiosidad": np.float32(info["curiosidad"]),
+            }
+            if self.jugadas[k] is None:
+                self.jugadas[k] = EnJuego(fila)
+            self.jugadas[k].mete(fila)
+            pasos = self.jugadas[k].pasos
             if self.mejor[k] is None:
                 self.mejor[k] = (info["progreso"], 0)
                 self.salida[k], self.primero[k] = zona_de(info), None
@@ -303,30 +313,29 @@ class GuardaBuenas(BaseCallback):
                 self.mejor[k] = (info["progreso"], pasos)
             if v["dones"][k]:
                 progreso, hasta = self.mejor[k]
+                jugada = self.jugadas[k].columnas
                 if hasta and not info.get("arrancada"):
-                    i = np.arange(self.inicio[k], self.inicio[k] + hasta) % MAX_PASOS
-                    self._mete(self.model.memoria, progreso, -hasta, i, k, self.premios[i, k])
+                    self._mete(self.model.memoria, progreso, -hasta, jugada, slice(hasta), jugada["premio"][:hasta])
                 if hasta and info.get("arrancada"):
                     llega, n = self.primero[k]
-                    i = np.arange(self.inicio[k], self.inicio[k] + n) % MAX_PASOS
-                    premios = self.premios[i, k] + self.curiosidad[i, k]
-                    self._mete(self.model.avances, llega, -n, i, k, premios, self.salida[k])
-                i = np.arange(self.inicio[k] + hasta, self.t + 1) % MAX_PASOS
-                i = i[: np.max(np.flatnonzero(self.curiosidad[i, k]), initial=-1) + 1]
-                if len(i):
-                    gana = self.curiosidad[i, k]
+                    premios = jugada["premio"][:n] + jugada["curiosidad"][:n]
+                    self._mete(self.model.avances, llega, -n, jugada, slice(n), premios, self.salida[k])
+                gana = jugada["curiosidad"][hasta:pasos]
+                gana = gana[: np.max(np.flatnonzero(gana), initial=-1) + 1]
+                if len(gana):
+                    i = slice(hasta, hasta + len(gana))
                     # Con descuento: si no, ganan las que más tiempo dan vueltas al azar.
-                    orden = float(gana @ self.model.gamma ** np.arange(len(i)))
-                    self._mete(self.model.hallazgos, progreso, orden, i, k, self.premios[i, k] + gana)
-                self.inicio[k], self.mejor[k] = self.t + 1, None
-        self.t += 1
+                    orden = float(gana @ self.model.gamma ** np.arange(len(gana)))
+                    self._mete(self.model.hallazgos, progreso, orden, jugada, i, jugada["premio"][i] + gana)
+                self.jugadas[k] = self.mejor[k] = None
         return True
 
     def _mete(
-        self, memoria: Memoria, progreso: int, orden: float, i: np.ndarray, k: int, premios: np.ndarray, clave: str | None = None
+        self, memoria: Memoria, progreso: int, orden: float, jugada: dict[str, np.ndarray], i: slice, premios: np.ndarray,
+        clave: str | None = None,
     ) -> None:
-        obs = {c: a[i, k] for c, a in self.obs.items()}
-        memoria.mete(progreso, orden, obs, self.acciones[i, k], premios, self.model.gamma, clave)
+        obs = {c: jugada[c][i].copy() for c in self.model._last_obs}
+        memoria.mete(progreso, orden, obs, jugada["accion"][i].copy(), premios, self.model.gamma, clave)
 
 
 def guarda(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
@@ -356,7 +365,8 @@ def _al_primer_avance(p: tuple, gamma: float) -> tuple:
 
 
 def recupera(modelo: PPOImita, curiosidad: Curiosidad, carpeta: Path) -> None:
-    todo = pickle.loads((carpeta / "ultimo.pkl").read_bytes())
+    with (carpeta / "ultimo.pkl").open("rb") as f:
+        todo = pickle.load(f)
     modelo.set_parameters(io.BytesIO(todo["red"]), device=modelo.device)
     modelo.num_timesteps, modelo.rng_imita = todo["pasos"], todo["rng_imita"]
     for memoria, nombre in ((modelo.memoria, "memoria"), (modelo.hallazgos, "hallazgos"), (modelo.avances, "avances")):

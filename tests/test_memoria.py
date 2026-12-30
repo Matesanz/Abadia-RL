@@ -19,11 +19,7 @@ def juega(partidas, arrancada=False, salidas=(0, 0, 0)):
     modelo = SimpleNamespace(memoria=ec.Memoria(), hallazgos=ec.Memoria(), avances=ec.Memoria(), gamma=1.0, _last_obs=None)
     guarda = ec.GuardaBuenas()
     guarda.model = modelo
-    guarda.obs = {"x": np.zeros((ec.MAX_PASOS, 1, 1), np.float32)}
-    guarda.acciones = np.zeros((ec.MAX_PASOS, 1), np.int64)
-    guarda.premios = np.zeros((ec.MAX_PASOS, 1), np.float32)
-    guarda.curiosidad = np.zeros((ec.MAX_PASOS, 1), np.float32)
-    guarda.t, guarda.inicio = 0, np.zeros(1, np.int64)
+    guarda.jugadas = [None]
     guarda.mejor, guarda.salida, guarda.primero = [None], [None], [None]
     for partida, x0 in zip(partidas, salidas):
         for n, (progreso, premio, curiosidad) in enumerate(partida):
@@ -55,6 +51,13 @@ def test_el_hallazgo_que_mas_zonas_nuevas_pisa_va_primero_pero_manda_el_progreso
 
 def test_sin_zonas_nuevas_no_hay_hallazgo():
     assert not juega([[(0, 0, 0), (1, 10, 0), (1, -2, 0)]]).hallazgos.partidas
+
+
+def test_una_partida_larga_se_guarda_entera():
+    m = juega([[(0, 0, 0)] * 999 + [(1, 10, 0)], [(0, 0, 0), (1, 10, 0)]])
+    corta, larga = m.memoria.partidas
+    assert (len(corta[3]), len(larga[3])) == (2, 1000)
+    assert larga[2]["x"].ravel().tolist() == list(range(1000)) and larga[3].tolist() == list(range(1000))
 
 
 class Pasillo(ec.gym.Env):
