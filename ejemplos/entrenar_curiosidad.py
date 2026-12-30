@@ -58,7 +58,8 @@ class Arranques(gym.Wrapper):
     """Reparte el entrenamiento entre partidas enteras y partidas que empiezan en un momento avanzado.
 
     Mientras dura uno de los `momentos`, todas guardan en `carpeta` cómo están al pisar cada zona de 8x8 casillas,
-    y de cada zona queda la que antes llegó. Las `avanzada` empiezan en una de esas zonas, más a menudo
+    y de cada zona queda la que llegó con más obsequium y, a igualdad, la que antes llegó: con poco, hay
+    momentos que ya no se pueden pasar. Las `avanzada` empiezan en una de esas zonas, más a menudo
     en las poco visitadas (como Go-Explore, Ecoffet et al. 2021) o, según `curriculo`, en las que a veces
     acaban en un avance y a veces no (Florensa et al. 2017). Hasta que haya alguna, desde el principio.
     """
@@ -99,10 +100,12 @@ class Arranques(gym.Wrapper):
 
     def _guarda(self, zona: str, info: dict) -> None:
         destino = self.carpeta / f"{zona}.json"
-        if destino.exists() and json.loads(destino.read_text())["edad"] < self.edad:
-            return
+        if destino.exists():
+            otra = json.loads(destino.read_text())
+            if (otra.get("obsequium", -1), -otra["edad"]) >= (info["obsequium"], -self.edad):  # las antiguas no lo dicen
+                return
         opciones = {
-            "partida": self.env.unwrapped.guarda(), "edad": self.edad,
+            "partida": self.env.unwrapped.guarda(), "edad": self.edad, "obsequium": info["obsequium"],
             "ultima_frase": info["ultima_frase"], "pergamino_leido": info["pergamino_leido"],
         }
         escribe_de_golpe(destino, json.dumps(opciones), self.numero)
