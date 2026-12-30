@@ -38,6 +38,7 @@ def main() -> None:
     p.add_argument("--hilos", type=int, default=1, help="hilos de torch de cada red")
     p.add_argument("--foco", type=float, nargs="+", default=[0.0], help="con varios valores, entrena cada semilla con cada uno")
     p.add_argument("--entropia", type=float, nargs="+", default=[0.02], help="igual: entrena cada semilla con cada valor")
+    p.add_argument("--ritmo", type=float, default=3e-4, help="cuánto cambia cada red en cada aprendizaje (learning rate)")
     p.add_argument("--descubre", type=float, nargs="+", default=[0.0], help="igual: entrena cada semilla con cada valor")
     p.add_argument("--arranque", type=int, nargs="+", metavar="DIA MOMENTO", help="parte de las partidas empieza ahí. La sexta es 3. Admite varias parejas")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
@@ -70,7 +71,7 @@ def main() -> None:
         orden = [
             sys.executable, str(Path(__file__).with_name("entrenar_curiosidad.py")), "--nombre", nombre,
             "--semilla", str(semilla), "--partidas", str(a.partidas), "--pasos", str(a.pasos),
-            "--hilos", str(a.hilos), "--foco", str(foco), "--entropia", str(entropia), "--descubre", str(descubre), "--curriculo", str(curriculo),
+            "--hilos", str(a.hilos), "--foco", str(foco), "--entropia", str(entropia), "--descubre", str(descubre), "--ritmo", str(a.ritmo), "--curriculo", str(curriculo),
             "--carpeta", str(a.carpeta), *(["--seguir"] if nombre in empezadas else []),
             *(["--arranque", *map(str, a.arranque), "--parte-arranque", str(a.parte_arranque), "--tramos", str(a.tramos)] if a.arranque else []),
         ]

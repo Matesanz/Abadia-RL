@@ -487,7 +487,7 @@ class Registro(BaseCallback):
 def crea(
     partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0, entropia: float = 0.02,
     descubre: float = 0.0, arranques: tuple[Path, list[tuple[int, int]], float] | None = None,
-    tramos: float = 0.0,
+    tramos: float = 0.0, ritmo: float = 3e-4,
 ) -> tuple[Curiosidad, PPOImita]:
     if tanda % partidas:
         raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
@@ -500,7 +500,7 @@ def crea(
     env = Curiosidad(PartidasParalelas(creadores, campos))
     # La tanda total no depende de cuántas partidas haya: la red aprende igual de a menudo.
     modelo = PPOImita(
-        "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=3e-4,
+        "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=ritmo,
         gamma=0.997, ent_coef=entropia, seed=semilla, device=dispositivo,
     )
     modelo.foco, modelo.descubre, modelo.tramos = foco, descubre, tramos
@@ -518,6 +518,7 @@ def main() -> None:
     p.add_argument("--tanda", type=int, default=8192, help="pasos entre aprendizajes, sumando todas las partidas")
     p.add_argument("--foco", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale solo de las partidas que más lejos llegan")
     p.add_argument("--entropia", type=float, default=0.02, help="cuánto se empuja a la red a probar acciones distintas")
+    p.add_argument("--ritmo", type=float, default=3e-4, help="cuánto cambia la red en cada aprendizaje (learning rate)")
     p.add_argument("--descubre", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale de las partidas que más zonas nuevas pisan tras su último avance")
     p.add_argument("--arranque", type=int, nargs="+", metavar="DIA MOMENTO", help="parte de las partidas empieza ahí, en zonas a las que ya llegaron otras. La sexta es 3. Admite varias parejas")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
@@ -540,7 +541,7 @@ def main() -> None:
     if a.arranque:
         (carpeta / "arranques").mkdir(exist_ok=True)
         arranques = (carpeta.resolve() / "arranques", list(zip(a.arranque[::2], a.arranque[1::2], strict=True)), a.parte_arranque)
-    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques, a.tramos)
+    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques, a.tramos, a.ritmo)
     try:
         if a.seguir:
             recupera(modelo, env, carpeta)
