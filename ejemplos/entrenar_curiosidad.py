@@ -30,7 +30,7 @@ from abadia_rl.paralelo import PartidasParalelas
 
 # Sin premios a medida: solo avanzar en la historia, conservar el obsequium y no perder.
 GENERAL = Recompensas(pantalla_nueva=0.0, zona_abad=0.0, frase_guion=0.0)
-MAX_PASOS = 10_000  # por partida. En los dos primeros días y medio ya se van casi 5.000
+MAX_PASOS = 20_000  # por partida. Cada día son unos 2.400, y la historia acaba el séptimo
 CAMPOS = ("dia", "momento", "x", "y", "altura", "expulsado", "progreso", "obsequium", "pantallas_visitadas", "misa")
 FRASE_MISA = 23  # «Oremos»
 
@@ -225,7 +225,7 @@ class PPOImita(PPO):
 
     def __init__(self, *args, **kw) -> None:
         super().__init__(*args, **kw)
-        self.memoria, self.hallazgos, self.avances = Memoria(), Memoria(), Memoria(cabe=350)
+        self.memoria, self.hallazgos, self.avances = Memoria(cabe=25), Memoria(), Memoria(cabe=450)
         self.rng_imita = np.random.default_rng(self.seed)
         self.usado = 0.0
 
