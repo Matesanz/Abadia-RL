@@ -284,8 +284,10 @@ class Caminos:
         self.sale[premio] = s, n
 
     def elige(self, rng: np.random.Generator) -> tuple[str, int, np.ndarray]:
-        premios = list(self.todos)
-        w = np.array([0.1 if self.atras[c] >= len(self.todos[c][2]) and self.sale[c][0] > 0.35 else 1.0 for c in premios])
+        # Más los primeros que aún no domina: si falla en ellos, al resto no llega jugando desde el principio.
+        premios = sorted(self.todos, key=lambda c: len(self.todos[c][2]))
+        domina = np.array([self.atras[c] >= len(self.todos[c][2]) and self.sale[c][0] > 0.6 for c in premios])
+        w = np.where(domina, 0.1, 1 / np.maximum(1, np.cumsum(~domina)) ** 0.7)
         c = premios[rng.choice(len(premios), p=w / w.sum())]
         _, semilla, jugadas = self.todos[c]
         return c, semilla, jugadas[: max(0, len(jugadas) - int(self.atras[c] * rng.uniform(0.7, 1)) - 1)]
