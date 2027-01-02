@@ -234,7 +234,7 @@ class Archivo:
         self.logros[fase] = a * 0.98 + logrado, n * 0.98 + 1
 
     def prepara(self) -> None:
-        """Primero el momento: la mitad de las veces el más lejano, y si no, más los que a veces salen y a veces no.
+        """Primero el momento: tres de cada diez veces el más lejano, y si no, más los que a veces salen y a veces no.
         En él, a partes iguales entre las últimas frases oídas, y de cada una las celdas menos visitadas."""
         self.por_fase = collections.defaultdict(list)
         for c in self.celdas:
@@ -242,8 +242,8 @@ class Archivo:
         self.fases = sorted(self.por_fase)
         p = np.array([(a + 0.5) / (n + 1) for a, n in (self.logros.get(f, (0.0, 0.0)) for f in self.fases)])
         self.pf = p * (1 - p) + 0.03
-        self.pf /= 2 * self.pf.sum()
-        self.pf[-1] += 0.5
+        self.pf *= 0.7 / self.pf.sum()
+        self.pf[-1] += 0.3
         self.pc = {}
         for f, cs in self.por_fase.items():
             w = np.array([1 / math.sqrt(self.visitas[c] + 1) for c in cs])
@@ -254,6 +254,41 @@ class Archivo:
         f = self.fases[rng.choice(len(self.fases), p=self.pf)]
         c = self.por_fase[f][rng.choice(len(self.pc[f]), p=self.pc[f])]
         return c, *self.celdas[c][1:]
+
+
+class Caminos:
+    """Sus propias partidas que llegaron a un premio, para practicarlas de atrás adelante (Salimans y Chen, 2018).
+
+    De cada premio (pasar a un momento, encontrar una pista) guarda su mejor partida. Practica saliendo de poco antes
+    del premio y, cuando le sale a menudo, de un poco más atrás, hasta llegar al principio de la partida.
+    """
+
+    def __init__(self) -> None:
+        self.todos: dict[str, tuple[float, int, np.ndarray]] = {}  # premio: nota, semilla, jugadas
+        self.atras: dict[str, float] = {}  # de cuántos pasos antes sale
+        self.sale: dict[str, tuple[float, int]] = {}  # cada cuánto le sale desde ahí, y en cuántos intentos
+
+    def mete(self, premio: str, nota: float, semilla: int, jugadas: np.ndarray) -> None:
+        if premio not in self.todos or nota > self.todos[premio][0]:
+            self.todos[premio] = nota, semilla, jugadas.copy()
+            self.atras.setdefault(premio, 20.0)
+            self.sale.setdefault(premio, (0.0, 0))
+
+    def apunta(self, premio: str, logrado: bool) -> None:
+        s, n = self.sale[premio]
+        s, n = s + (logrado - s) * max(0.06, 1 / (n + 1)), n + 1
+        if n >= 16 and s > 0.35 and self.atras[premio] < len(self.todos[premio][2]):
+            self.atras[premio], n = self.atras[premio] * (1.5 if s > 0.8 else 1.15) + 5, 8
+        elif n >= 60 and s < 0.04:
+            self.atras[premio], n = max(20.0, self.atras[premio] * 0.85), 8
+        self.sale[premio] = s, n
+
+    def elige(self, rng: np.random.Generator) -> tuple[str, int, np.ndarray]:
+        premios = list(self.todos)
+        w = np.array([0.1 if self.atras[c] >= len(self.todos[c][2]) and self.sale[c][0] > 0.35 else 1.0 for c in premios])
+        c = premios[rng.choice(len(premios), p=w / w.sum())]
+        _, semilla, jugadas = self.todos[c]
+        return c, semilla, jugadas[: max(0, len(jugadas) - int(self.atras[c] * rng.uniform(0.7, 1)) - 1)]
 
 
 class Logros:
@@ -310,6 +345,7 @@ def main() -> None:
     p.add_argument("--curiosidad", type=float, help="premio por llegar a sitios poco vistos en cada momento y tras cada frase. Por defecto, 0.3 con --motivo pistas y 0.15 con los demás")
     p.add_argument("--obsequium", type=float, help="premio por punto de obsequium ganado o perdido. Por defecto, 0 con --motivo pistas y 0.02 con los demás")
     p.add_argument("--continuadas", type=float, default=0.6, help="qué parte de las partidas continúa una propia")
+    p.add_argument("--caminos", type=float, default=0.4, help="qué parte de las partidas practica, de atrás adelante, las propias que llegaron a un premio")
     p.add_argument("--entropia", type=float, default=0.01)
     p.add_argument("--ritmo", type=float, default=2.5e-4)
     p.add_argument("--gamma", type=float, default=0.998)
@@ -338,6 +374,7 @@ def main() -> None:
 
     red = (carga_red(a.desde, d) if a.desde else Red().to(d))
     opt = torch.optim.Adam(red.parameters(), lr=a.ritmo, eps=1e-5)
+    caminos = Caminos()
     archivo, logros, conteos, total = Archivo(), Logros(400_000, d), collections.Counter(), 0
     if a.seguir:
         with ultimo.open("rb") as f:
@@ -346,6 +383,7 @@ def main() -> None:
         archivo.__dict__.update(todo["archivo"])
         archivo.celdas = {c: x if len(x) == 4 else (*x, 9999) for c, x in archivo.celdas.items()}
         conteos, total = todo["conteos"], todo["total"]
+        caminos.__dict__.update(todo.get("caminos", {}))
     for ruta in a.archivos:
         with ruta.open("rb") as f:
             heredado = pickle.load(f)
@@ -358,7 +396,7 @@ def main() -> None:
 
     def guarda() -> None:
         torch.save(red.state_dict(), carpeta / "red.pt")
-        todo = dict(red=red.state_dict(), opt=opt.state_dict(), logros=logros.guarda(), conteos=conteos, total=total,
+        todo = dict(red=red.state_dict(), opt=opt.state_dict(), logros=logros.guarda(), conteos=conteos, total=total, caminos=vars(caminos),
                     archivo={k: getattr(archivo, k) for k in ("celdas", "visitas", "logros")})
         with (carpeta / "ultimo.tmp").open("wb") as f:
             pickle.dump(todo, f, protocol=5)
@@ -375,6 +413,7 @@ def main() -> None:
     B_c, B_e = torch.zeros((T, n, 2, LADO, LADO), dtype=torch.int8, device=d), torch.zeros((T, n, ESTADO), device=d)
     B_a, B_lp, B_v, B_r, B_fin, B_ok = (torch.zeros((T, n), device=d) for _ in range(6))
     jugadas = np.zeros((n, MAX_PASOS + 1), np.uint8)
+    camino: list[str | None] = [None] * n
     semilla, pasos, salida, desde0 = [0] * n, np.zeros(n, int), [0] * n, np.ones(n, bool)
     TRAMO = 2000  # lo más largo que se guarda para repetir
     H_c, H_e = np.zeros((n, TRAMO, 2, LADO, LADO), np.int8), np.zeros((n, TRAMO, ESTADO), np.float16)
@@ -390,7 +429,12 @@ def main() -> None:
 
     def manda(k: int) -> None:
         nonlocal continuadas
-        if archivo.celdas and hasattr(archivo, "fases") and rng.random() < a.continuadas:
+        camino[k] = None
+        if caminos.todos and rng.random() < a.caminos:
+            camino[k], semilla[k], j = caminos.elige(rng)
+            salida[k], edad[k], ciegos[k] = -1, 9999 if len(j) else 0, 0
+            continuadas += 1
+        elif archivo.celdas and hasattr(archivo, "fases") and rng.random() < a.continuadas:
             salida[k], semilla[k], j, edad[k] = archivo.elige(rng)
             continuadas += 1
             # La mitad de las que continúan empiezan a ciegas, con jugadas al azar que se repiten: así prueba lo que la
@@ -399,7 +443,7 @@ def main() -> None:
         else:
             ciegos[k] = edad[k] = 0
             salida[k], semilla[k], j = -1, int(rng.integers(2**31)), np.zeros(0, np.uint8)
-        desde0[k], pasos[k] = salida[k] < 0, len(j)
+        desde0[k], pasos[k] = len(j) == 0, len(j)
         jugadas[k, : len(j)] = j
         partidas.empieza(k, semilla[k], j)
 
@@ -471,6 +515,14 @@ def main() -> None:
                         for b in range(16):
                             if fila[IBONUS] >> b & 1 and not previo[k, IBONUS] >> b & 1:
                                 pistas_vistas[b] += 1
+                    hitos = [f"momento {int(fila[IFASE])}"] * bool(por_fase and sube[i])
+                    if por_pista and nuevas[i]:
+                        hitos += [f"pista {1 << b:#06x}" for b in range(16) if (fila[IBONUS] & ~previo[k, IBONUS]) >> b & 1]
+                    for hito in hitos:
+                        caminos.mete(hito, float(fila[IOBS]) - pasos[k] / 200, semilla[k], jugadas[k, : pasos[k]])
+                        if hito == camino[k]:
+                            caminos.apunta(hito, True)
+                            camino[k] = None
                     if premio[i] > 0:
                         logrado[k] = True
                         m = tramo[k]
@@ -486,6 +538,8 @@ def main() -> None:
                         if fila[ICOMP]:
                             (carpeta / "ganadas").mkdir(exist_ok=True)
                             np.save(carpeta / "ganadas" / f"{total}-{k}.npy", dict(semilla=semilla[k], jugadas=jugadas[k, : pasos[k]].copy()), allow_pickle=True)
+                        if camino[k]:
+                            caminos.apunta(camino[k], False)
                         if salida[k] >= 0:
                             archivo.apunta(fase_de(salida[k]), logrado[k])
                         manda(k)
@@ -560,6 +614,7 @@ def main() -> None:
                     pistas=round(float(F_[:, 1].mean()), 2), ganadas=int(F_[:, 3].sum()), lejos=lejos, celdas=len(archivo.celdas), tramos=len(logros.tramos),
                     entropia=round(float(np.mean(entropias)), 2), vistas={hex(1 << b): c for b, c in sorted(pistas_vistas.items())},
                     descuadres=f"{descuadres}/{continuadas}", validos=round(len(validos) / (T * n), 2), min=round((ahora - t0) / 60),
+                    caminos={c: f"{x:.0f}/{len(caminos.todos[c][2])} {caminos.sale[c][0]:.0%}" for c, x in caminos.atras.items()},
                     tiempos={c: round(x / (ahora - t_reg), 2) for c, x in relojes.items()},
                 )
                 print(json.dumps(linea), flush=True)
