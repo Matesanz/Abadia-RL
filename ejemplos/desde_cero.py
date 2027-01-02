@@ -392,6 +392,11 @@ def main() -> None:
         with ruta.open("rb") as f:
             heredado = pickle.load(f)
         archivo.hereda(heredado["archivo"]["celdas"])
+        suyos = heredado.get("caminos", {"todos": {}})
+        for premio, camino_ in suyos["todos"].items():
+            if por_fase and premio.startswith("momento") or por_pista and premio.startswith("pista"):
+                caminos.mete(premio, *camino_)
+                caminos.atras[premio] = max(caminos.atras[premio], suyos["atras"][premio] / 2)
         q = heredado["logros"]
         for clave, (i, m) in q["tramos"].items():
             pasa, encuentra = clave[1] > fase_de(clave[0]), clave[2] & ~(clave[0] >> 16 & 0xFFFF)
