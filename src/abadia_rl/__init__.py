@@ -1,14 +1,14 @@
-"""Entorno de Gymnasium para La Abadía del Crimen."""
+"""Gymnasium environment for La Abadía del Crimen."""
 
 import gymnasium as gym
 
-from .acciones import ACCIONES, Accion
-from .entorno import AbadiaEnv, Recompensas
-from .observaciones import Observador, ObservadorImagen, ObservadorVisible
+from .actions import ACTIONS, Action
+from .environment import AbadiaEnv, Rewards
+from .observations import ImageObserver, Observer, VisibleObserver
 
 __all__ = [
-    "ACCIONES", "Accion", "AbadiaEnv", "Observador", "ObservadorImagen",
-    "ObservadorVisible", "Recompensas",
+    "ACTIONS", "Action", "AbadiaEnv", "Observer", "ImageObserver",
+    "VisibleObserver", "Rewards",
 ]
 
-gym.register(id="Abadia-v0", entry_point="abadia_rl.entorno:AbadiaEnv", max_episode_steps=20_000)
+gym.register(id="Abadia-v0", entry_point="abadia_rl.environment:AbadiaEnv", max_episode_steps=20_000)

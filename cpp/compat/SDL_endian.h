@@ -1,10 +1,10 @@
-// El motor solo usa SDL para esto; así no hace falta instalarlo.
+// The engine only uses SDL for this; this way it need not be installed.
 #pragma once
 #include <cstdint>
 #include <cstring>
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error "solo se ha probado en máquinas little-endian"
+#error "only tested on little-endian machines"
 #endif
 
 #define SDL_SwapLE16(x) (x)

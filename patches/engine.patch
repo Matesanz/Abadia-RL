@@ -7,7 +7,7 @@ index e810ee0..42e4046 100644
  			// ajusta la posición de la siguiente alternativa a la rejilla
  			bool noHayError = rejilla->ajustaAPosRejilla(destino->posX, destino->posY, posXDest, posYDest);
 -			assert(noHayError);
-+			if (!noHayError) return compruebaFinCamino(pers, false);	// alternativa fuera de la pantalla: prueba la siguiente
++			if (!noHayError) return compruebaFinCamino(pers, false);	// alternative off screen: try the next one
  
  			// vuelve a probar a ver si encuentra el camino a esa posición
  			return generaCaminoAPosicionSiAlcanzable(pers, posXDest, posYDest);
@@ -25,7 +25,7 @@ index e810ee0..42e4046 100644
  		// obtiene la posición del personaje con respecto a las 20x20 posiciones centrales de la rejilla
  		bool noHayError = rejilla->ajustaAPosRejilla(pers->posX, pers->posY, posXRejilla, posYRejilla);
 -		assert(noHayError);
-+		if (!noHayError) return;	// ha salido de la zona central: se vuelve a planificar
++		if (!noHayError) return;	// left the central area: plan again
  
  		// comprueba si ha llegado a la posición de destino antes de sacar más valores de la pila
  		llegoADestino = ((posXRejilla == posXDest) && (posYRejilla == posYDest));
@@ -45,7 +45,7 @@ index d12d37f..3ddae44 100644
  //	muestraIntroduccion();
  
  	// crea las entidades del juego (sprites, personajes, puertas y objetos)
-+	// creaEntidadesJuego() llama a logica->inicia(), que ya usa estos desplazamientos
++	// creaEntidadesJuego() calls logica->inicia(), which already uses these offsets
 +	logica->despHabitacionEspejo();
  	creaEntidadesJuego();
  
@@ -77,7 +77,7 @@ index 5e171e7..9f52ffe 100644
  	if (numeroRomano == 0){
  		// genera un número aleatorio entre 1 y 3
 -		srand((unsigned int)elJuego->timer->getTime());
-+		// la semilla la fija quien inicia la partida, para poder repetirla
++		// the seed is set by whoever starts the game, so that it can be repeated
  		numeroRomano = rand() & 0x03;
  
  		if (numeroRomano == 0){
@@ -89,8 +89,8 @@ index 11955de..418737a 100644
  #include "../IPalette.h"
  #include "../Types.h"
  
-+// en modo rapido solo se escriben pixeles si alguien va a pedir la imagen
-+extern bool dibujaPixeles;
++// in fast mode pixels are only written if someone is going to ask for the image
++extern bool drawPixels;
 +
  class CPC6128
  {
@@ -100,7 +100,7 @@ index 11955de..418737a 100644
  	{
  #ifdef __abadIA_FAST__
 -return;
-+		if (!dibujaPixeles) return;
++		if (!drawPixels) return;
  #endif
  		/* CPC
  		// sets pixel and marks the pixel as dirty
