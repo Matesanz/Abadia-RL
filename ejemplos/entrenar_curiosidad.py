@@ -49,16 +49,21 @@ class OyeMisa(gym.Wrapper):
         return obs, r, terminada, cortada, info
 
 
-def crea_partida() -> gym.Env:
+def crea_partida(reloj: bool = False) -> gym.Env:
     # La codificación de las frases es la original: una casilla por frase.
-    return OyeMisa(gym.make("Abadia-v0", max_episode_steps=MAX_PASOS, observador=ObservadorVisible(15), recompensas=GENERAL))
+    return OyeMisa(gym.make("Abadia-v0", max_episode_steps=MAX_PASOS, observador=ObservadorVisible(15, reloj), recompensas=GENERAL))
+
+
+def ve_el_reloj(red: PPO) -> bool:
+    return red.observation_space["estado"] == ObservadorVisible(15, reloj=True).espacio["estado"]
 
 
 class Arranques(gym.Wrapper):
     """Reparte el entrenamiento entre partidas enteras y partidas que empiezan en un momento avanzado.
 
     Mientras dura uno de los `momentos`, todas guardan en `carpeta` cómo están al pisar cada zona de 8x8 casillas,
-    y de cada zona queda la que antes llegó. Las `avanzada` empiezan en una de esas zonas, más a menudo
+    y de cada zona queda la que llegó con más obsequium y, a igualdad, la que antes llegó: con poco, hay
+    momentos que ya no se pueden pasar. Las `avanzada` empiezan en una de esas zonas, más a menudo
     en las poco visitadas (como Go-Explore, Ecoffet et al. 2021) o, según `curriculo`, en las que a veces
     acaban en un avance y a veces no (Florensa et al. 2017). Hasta que haya alguna, desde el principio.
     """
@@ -80,7 +85,7 @@ class Arranques(gym.Wrapper):
             elegida = guardadas[self.env.unwrapped.np_random.choice(len(guardadas), p=p)]
             opciones = json.loads(elegida.read_text())
             self.arrancada, self.edad, self.ahora = True, opciones.pop("edad"), elegida.stem.split("-")[0]
-            obs, info = self.env.reset(options=opciones)
+            obs, info = self.env.reset(options=opciones | {"pasos_momento": self.edad})
         return obs, info
 
     def step(self, accion):
@@ -99,10 +104,12 @@ class Arranques(gym.Wrapper):
 
     def _guarda(self, zona: str, info: dict) -> None:
         destino = self.carpeta / f"{zona}.json"
-        if destino.exists() and json.loads(destino.read_text())["edad"] < self.edad:
-            return
+        if destino.exists():
+            otra = json.loads(destino.read_text())
+            if (otra.get("obsequium", -1), -otra["edad"]) >= (info["obsequium"], -self.edad):  # las antiguas no lo dicen
+                return
         opciones = {
-            "partida": self.env.unwrapped.guarda(), "edad": self.edad,
+            "partida": self.env.unwrapped.guarda(), "edad": self.edad, "obsequium": info["obsequium"],
             "ultima_frase": info["ultima_frase"], "pergamino_leido": info["pergamino_leido"],
         }
         escribe_de_golpe(destino, json.dumps(opciones), self.numero)
@@ -123,8 +130,8 @@ def escribe_de_golpe(destino: Path, texto: str, quien: int | str) -> None:
     provisional.replace(destino)
 
 
-def crea_con_arranques(carpeta: Path, momentos: list[tuple[int, int]], numero: int, avanzada: bool) -> gym.Env:
-    return Arranques(crea_partida(), carpeta, momentos, numero, avanzada)
+def crea_con_arranques(carpeta: Path, momentos: list[tuple[int, int]], numero: int, avanzada: bool, reloj: bool = False) -> gym.Env:
+    return Arranques(crea_partida(reloj), carpeta, momentos, numero, avanzada)
 
 
 class Curiosidad(VecEnvWrapper):
@@ -134,8 +141,9 @@ class Curiosidad(VecEnvWrapper):
     no se paga nada.
     """
 
-    def __init__(self, venv: VecEnv) -> None:
+    def __init__(self, venv: VecEnv, peso: float = 1.0) -> None:
         super().__init__(venv)
+        self.peso = peso
         self.conteos: collections.Counter = collections.Counter()
         self._vistas: list[set] = [set() for _ in range(venv.num_envs)]
 
@@ -147,7 +155,7 @@ class Curiosidad(VecEnvWrapper):
             return 0.0
         self._vistas[k].add(zona)
         self.conteos[zona] += 1
-        return 1 / math.sqrt(self.conteos[zona])
+        return self.peso / math.sqrt(self.conteos[zona])
 
     def reset(self):
         self._vistas = [set() for _ in self._vistas]
@@ -225,7 +233,7 @@ class PPOImita(PPO):
 
     def __init__(self, *args, **kw) -> None:
         super().__init__(*args, **kw)
-        self.memoria, self.hallazgos, self.avances = Memoria(cabe=25), Memoria(), Memoria(cabe=450)
+        self.memoria, self.hallazgos, self.avances = Memoria(cabe=25), Memoria(), Memoria(cabe=900)
         self.rng_imita = np.random.default_rng(self.seed)
         self.usado = 0.0
 
@@ -497,21 +505,22 @@ class Registro(BaseCallback):
 def crea(
     partidas: int, semilla: int, dispositivo: str, tanda: int = 8192, foco: float = 0.0, entropia: float = 0.02,
     descubre: float = 0.0, arranques: tuple[Path, list[tuple[int, int]], float] | None = None,
-    tramos: float = 0.0, ritmo: float = 3e-4,
+    tramos: float = 0.0, ritmo: float = 3e-4, neuronas: int = 64, curiosidad: float = 1.0, reloj: bool = False,
 ) -> tuple[Curiosidad, PPOImita]:
     if tanda % partidas:
         raise SystemExit(f"--tanda ({tanda}) tiene que ser múltiplo de --partidas ({partidas})")
-    creadores, campos = [crea_partida] * partidas, CAMPOS
+    creadores, campos = [functools.partial(crea_partida, reloj)] * partidas, CAMPOS
     if arranques:
         guardadas, momentos, parte = arranques
         avanzadas = round(parte * partidas)
-        creadores = [functools.partial(crea_con_arranques, guardadas, momentos, k, k < avanzadas) for k in range(partidas)]
+        creadores = [functools.partial(crea_con_arranques, guardadas, momentos, k, k < avanzadas, reloj) for k in range(partidas)]
         campos = (*CAMPOS, "arrancada")
-    env = Curiosidad(PartidasParalelas(creadores, campos))
+    env = Curiosidad(PartidasParalelas(creadores, campos), curiosidad)
     # La tanda total no depende de cuántas partidas haya: la red aprende igual de a menudo.
     modelo = PPOImita(
         "MultiInputPolicy", env, n_steps=tanda // partidas, batch_size=1024, n_epochs=6, learning_rate=ritmo,
         gamma=0.997, ent_coef=entropia, seed=semilla, device=dispositivo,
+        policy_kwargs={"net_arch": {"pi": [neuronas] * 2, "vf": [neuronas] * 2}},
     )
     modelo.foco, modelo.descubre, modelo.tramos = foco, descubre, tramos
     return env, modelo
@@ -529,6 +538,9 @@ def main() -> None:
     p.add_argument("--foco", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale solo de las partidas que más lejos llegan")
     p.add_argument("--entropia", type=float, default=0.02, help="cuánto se empuja a la red a probar acciones distintas")
     p.add_argument("--ritmo", type=float, default=3e-4, help="cuánto cambia la red en cada aprendizaje (learning rate)")
+    p.add_argument("--neuronas", type=int, default=64, help="por capa. Para cambiarlas en una red ya entrenada, copia_red.py")
+    p.add_argument("--reloj", action="store_true", help="la red ve cuánto lleva el momento del día. Para dárselo a una ya entrenada, anade_reloj.py")
+    p.add_argument("--curiosidad", type=float, default=1.0, help="cuánto pesa el premio por pisar zonas poco vistas. 0 lo quita")
     p.add_argument("--descubre", type=float, default=0.0, help="de 0 a 1: qué parte de lo que imita sale de las partidas que más zonas nuevas pisan tras su último avance")
     p.add_argument("--arranque", type=int, nargs="+", metavar="DIA MOMENTO", help="parte de las partidas empieza ahí, en zonas a las que ya llegaron otras. La sexta es 3. Admite varias parejas")
     p.add_argument("--parte-arranque", type=float, default=0.5, help="con --arranque, qué parte de las partidas")
@@ -551,7 +563,7 @@ def main() -> None:
     if a.arranque:
         (carpeta / "arranques").mkdir(exist_ok=True)
         arranques = (carpeta.resolve() / "arranques", list(zip(a.arranque[::2], a.arranque[1::2], strict=True)), a.parte_arranque)
-    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques, a.tramos, a.ritmo)
+    env, modelo = crea(a.partidas, a.semilla, a.dispositivo, a.tanda, a.foco, a.entropia, a.descubre, arranques, a.tramos, a.ritmo, a.neuronas, a.curiosidad, a.reloj)
     try:
         if a.seguir:
             recupera(modelo, env, carpeta)

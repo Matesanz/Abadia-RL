@@ -8,11 +8,12 @@ el abad y los monjes. Entonces el abad dice «Oremos», y no puede moverse hasta
 
 import argparse
 import collections
+import functools
 
 import gymnasium as gym
 import numpy as np
 import torch
-from entrenar_curiosidad import FRASE_MISA, MAX_PASOS, crea_partida
+from entrenar_curiosidad import FRASE_MISA, MAX_PASOS, crea_partida, ve_el_reloj
 from stable_baselines3 import PPO
 
 from abadia_rl.paralelo import PartidasParalelas
@@ -90,8 +91,8 @@ class Partida:
         return {MAL_GIRADO: 4, EN_LA_IGLESIA: 5}.get(self.lejos, 6 if self.visperas else 7)
 
 
-def crea() -> gym.Env:
-    return MiraMisa(crea_partida())
+def crea(reloj: bool) -> gym.Env:
+    return MiraMisa(crea_partida(reloj))
 
 
 def main() -> None:
@@ -103,7 +104,7 @@ def main() -> None:
     torch.manual_seed(1)
     torch.set_num_threads(1)
     red = PPO.load(a.modelo, device="cpu")
-    env = PartidasParalelas([crea] * a.partidas, CAMPOS)
+    env = PartidasParalelas([functools.partial(crea, ve_el_reloj(red))] * a.partidas, CAMPOS)
     env.seed(a.semilla)
     obs = env.reset()
     partidas, vivas = [Partida() for _ in range(a.partidas)], set(range(a.partidas))

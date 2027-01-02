@@ -68,6 +68,7 @@ class Pasillo(ec.gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         self.x = int((options or {"partida": "0"})["partida"])
+        self.obsequium = 31
         return self.x, {}
 
     def guarda(self):
@@ -75,9 +76,10 @@ class Pasillo(ec.gym.Env):
 
     def step(self, accion):
         self.x += 8 * (accion != 2)
+        self.obsequium -= 2 * (accion == 3)
         info = {
             "dia": 1, "momento": 3 if self.x >= 16 else 0, "expulsado": accion == 1, "x": self.x, "y": 0, "altura": 0,
-            "ultima_frase": 12, "pergamino_leido": False,
+            "ultima_frase": 12, "pergamino_leido": False, "obsequium": self.obsequium,
         }
         return self.x, 0.0, False, False, info
 
@@ -108,6 +110,16 @@ def test_de_cada_zona_queda_la_que_antes_llega(tmp_path):
         for a in acciones:
             env.step(a)
         assert lee(tmp_path)["1.3-0-3-0"]["edad"] == edad
+
+
+def test_de_cada_zona_queda_la_que_llega_con_mas_obsequium(tmp_path):
+    env = ec.Arranques(Pasillo(), tmp_path, [(1, 3)], 0, avanzada=False)
+    for acciones, obsequium, edad in (((3, 0, 0), 29, 1), ((0, 0, 2, 0), 31, 2), ((3, 0, 0), 31, 2)):
+        env.reset(seed=0)
+        for a in acciones:
+            env.step(a)
+        guardada = lee(tmp_path)["1.3-0-3-0"]
+        assert (guardada["obsequium"], guardada["edad"]) == (obsequium, edad)
 
 
 def test_no_guarda_una_partida_expulsada(tmp_path):

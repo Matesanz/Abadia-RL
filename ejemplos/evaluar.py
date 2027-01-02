@@ -2,11 +2,12 @@
 
 import argparse
 import collections
+import functools
 from pathlib import Path
 
 import numpy as np
 import torch
-from entrenar_curiosidad import CAMPOS, crea_partida
+from entrenar_curiosidad import CAMPOS, crea_partida, ve_el_reloj
 from stable_baselines3 import PPO
 
 from abadia_rl.paralelo import PartidasParalelas
@@ -20,7 +21,7 @@ def evalua(modelo: str | Path, partidas: int = 20, semilla: int = 50_000) -> str
     """Juega `partidas` y resume en una línea hasta dónde llegan."""
     torch.manual_seed(1)
     red = PPO.load(modelo, device="cpu")
-    env = PartidasParalelas([crea_partida] * partidas, CAMPOS)
+    env = PartidasParalelas([functools.partial(crea_partida, ve_el_reloj(red))] * partidas, CAMPOS)
     env.seed(semilla)
     obs = env.reset()
     lejos, en_sitio, finales = [(1, 0)] * partidas, set(), {}  # cerca del sitio, aunque no sea la casilla exacta

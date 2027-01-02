@@ -77,6 +77,22 @@ Con `--foco 0 0.75` cada semilla se entrena dos veces: una imitando por igual to
 
 Con `--arranque 2 3` la mitad de las partidas de entrenamiento empieza en la sexta del día 2, en alguna zona a la que ya haya llegado la propia red, más a menudo en las poco visitadas. Con `--arranque 2 3 2 5` se reparten entre la sexta y las vísperas. Con `--curriculo 0.5` también cuenta que desde esa zona a veces avance y a veces no, y con `--tramos 0.5` la mitad de lo que imita sale de las que avanzan, repartidas por zona de salida. La evaluación siempre es desde el principio.
 
+Para seguir con una red más grande sin empezar de cero, primero se le enseña a copiar a la entrenada y luego se parte de ella con las mismas neuronas:
+
+```bash
+uv run ejemplos/copia_red.py --desde modelos/gen2-s1 --nombre gen2-s1-256 --neuronas 256 --arranque 2 3
+uv run ejemplos/varias_semillas.py --nombre gen3 --desde modelos/gen2-s1-256 --neuronas 256 --dispositivo cuda --semillas 1 2 --partidas 32 --pasos 30000000
+```
+
+La copia también puede juntar en una sola red lo que hacen mejor varias (`--maestra` y `--relevo`, explicados en `copia_red.py --help`).
+
+La red no tiene memoria y no sabe cuánto lleva el momento del día. Con `--reloj` lo ve; a una ya entrenada se le añade sin que cambie cómo juega:
+
+```bash
+uv run ejemplos/anade_reloj.py --desde modelos/gen3-s1 --nombre gen3-s1-reloj --neuronas 256
+uv run ejemplos/varias_semillas.py --nombre gen4 --desde modelos/gen3-s1-reloj --neuronas 256 --reloj --semillas 1 2 --pasos 40000000
+```
+
 Para saber por qué una red pierde la misa de vísperas: `uv run ejemplos/por_que_misa.py modelos/gen2-s1/final.zip`.
 
 Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C y continúa con `--seguir`.
@@ -84,6 +100,28 @@ Cada red con 64 partidas ocupa unos 2 GB de memoria. También se para con Ctrl+C
 La recompensa es la general de `entrenar_curiosidad.py`: avanzar en la historia, conservar el obsequium y no perder, más la curiosidad por zonas nuevas y la imitación de sus propias partidas buenas.
 
 `abadia_rl.paralelo.PartidasParalelas` sustituye a `SubprocVecEnv`: da exactamente los mismos datos, pero por memoria compartida.
+
+## Ganar la partida imitando a una guía
+
+Lo de arriba aprende solo, por refuerzo. En `imitacion/` está lo que ha conseguido terminar el juego, y es otra cosa: una guía programada a mano, que conoce el mapa y sabe qué toca en cada momento, le enseña a una red, que después juega sola y solo con lo que ve (`ObservadorVisible`, sin reloj).
+
+```bash
+uv run imitacion/maestro.py 20     # juega solo la guía
+imitacion/rondas.sh 5              # entrena a la alumna, ronda a ronda
+uv run imitacion/mide_alumna.py modelos/guia/5.pt --partidas 180
+uv run imitacion/repite_ganadas.py modelos/ganadas/*.json
+```
+
+1. `maestro.py` es la guía. Busca los caminos con las reglas de andar del motor (`mapa.py`) y sobre los datos de `pistas/`: las alturas del suelo de la abadía y tres caminos sacados de partidas anteriores.
+2. `recoge.py` apunta qué hace la guía en partidas enteras. Desde la segunda ronda la alumna juega a ratos y la guía la corrige desde donde la deja (DAgger, Ross et al. 2011).
+3. `estudia.py` enseña a la red (`alumna.py`) a hacer lo mismo que la guía. Conviene una GPU.
+4. `mide_alumna.py` juega partidas enteras desde el principio solo con la red, y guarda las que gana.
+
+La guía sola gana 86 de 90 partidas. La mejor red gana 160 de 180 desde el principio, y 169 de otras 180 distintas. La mayoría de las que pierde son en el día 5.
+
+Esa red no está en el repositorio (ocupa 63 MB). Salió de varias rondas seguidas mientras la guía se iba corrigiendo, así que `rondas.sh`, que empieza de cero con la guía ya terminada, no repite exactamente aquel entrenamiento.
+
+Con `PROCESOS=6` delante de cualquiera de las órdenes juega 6 partidas a la vez; por defecto, los núcleos del ordenador menos dos. Cada ronda guarda en `modelos/guia/` en torno a 1 GB, y `estudia.py` carga en la GPU todas las que se le den: si no caben, con `fichero.npz:0.5` coge la mitad de las partidas.
 
 ## Acciones y observaciones
 
