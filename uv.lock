@@ -22,7 +22,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
 ]
-entrenar = [
+train = [
     { name = "sb3-contrib" },
     { name = "stable-baselines3" },
     { name = "tensorboard" },
@@ -30,7 +30,7 @@ entrenar = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "abadia-rl", extra = ["dev", "entrenar"] },
+    { name = "abadia-rl", extra = ["dev", "train"] },
 ]
 
 [package.metadata]
@@ -38,14 +38,14 @@ requires-dist = [
     { name = "gymnasium", specifier = ">=1.0" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-    { name = "sb3-contrib", marker = "extra == 'entrenar'", specifier = ">=2.4" },
-    { name = "stable-baselines3", marker = "extra == 'entrenar'", specifier = ">=2.4" },
-    { name = "tensorboard", marker = "extra == 'entrenar'" },
+    { name = "sb3-contrib", marker = "extra == 'train'", specifier = ">=2.4" },
+    { name = "stable-baselines3", marker = "extra == 'train'", specifier = ">=2.4" },
+    { name = "tensorboard", marker = "extra == 'train'" },
 ]
-provides-extras = ["entrenar", "dev"]
+provides-extras = ["train", "dev"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "abadia-rl", extras = ["entrenar", "dev"] }]
+dev = [{ name = "abadia-rl", extras = ["train", "dev"] }]
 
 [[package]]
 name = "absl-py"

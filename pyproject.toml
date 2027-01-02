@@ -5,21 +5,21 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "abadia-rl"
 version = "0.1.0"
-description = "Entorno de Gymnasium para La Abadía del Crimen"
+description = "Gymnasium environment for La Abadía del Crimen"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["gymnasium>=1.0", "numpy>=1.24"]
 
 [project.optional-dependencies]
-entrenar = ["stable-baselines3>=2.4", "sb3-contrib>=2.4", "tensorboard"]
+train = ["stable-baselines3>=2.4", "sb3-contrib>=2.4", "tensorboard"]
 dev = ["pytest>=8"]
 
-# `uv run` y `uv sync` instalan también lo de entrenar y probar.
+# `uv run` and `uv sync` also install what is needed to train and test.
 [dependency-groups]
-dev = ["abadia-rl[entrenar,dev]"]
+dev = ["abadia-rl[train,dev]"]
 
 [project.scripts]
-abadia-datos = "abadia_rl.datos:main"
+abadia-data = "abadia_rl.data:main"
 
 [tool.scikit-build]
 wheel.packages = ["src/abadia_rl"]

@@ -4,9 +4,11 @@ build/
 dist/
 .venv/
 .pytest_cache/
+models/
+# folder used before the repository was translated
 modelos/
-registros/
-# datos originales del juego: nunca se suben
+logs/
+# original game data: never committed
 *.dsk
 GraficosVGA
 GraficosCPC
