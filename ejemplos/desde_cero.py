@@ -347,6 +347,7 @@ def main() -> None:
     p.add_argument("--curiosidad", type=float, help="premio por llegar a sitios poco vistos en cada momento y tras cada frase. Por defecto, 0.3 con --motivo pistas y 0.15 con los demás")
     p.add_argument("--obsequium", type=float, help="premio por punto de obsequium ganado o perdido. Por defecto, 0 con --motivo pistas y 0.02 con los demás")
     p.add_argument("--continuadas", type=float, default=0.6, help="qué parte de las partidas continúa una propia")
+    p.add_argument("--aburre", type=int, help="pasos sin pisar nada raro tras los que una partida continuada se deja y se prueba en otro sitio. Por defecto, 250 con --motivo pistas y nunca con los demás")
     p.add_argument("--caminos", type=float, default=0.4, help="qué parte de las partidas practica, de atrás adelante, las propias que llegaron a un premio")
     p.add_argument("--entropia", type=float, default=0.01)
     p.add_argument("--ritmo", type=float, default=2.5e-4)
@@ -371,6 +372,7 @@ def main() -> None:
     torch.manual_seed(a.semilla)
     rng = np.random.default_rng(a.semilla)
     cuanta = a.curiosidad if a.curiosidad is not None else (0.3 if a.motivo == "pistas" else 0.15)
+    aburre = a.aburre if a.aburre is not None else (250 if a.motivo == "pistas" else 0)
     por_obsequium = a.obsequium if a.obsequium is not None else (0.0 if a.motivo == "pistas" else 0.02)
     por_fase, por_pista = {"tiempo": (1, 0), "pistas": (0, 4), "juego": (1, 4)}[a.motivo]
 
@@ -422,7 +424,8 @@ def main() -> None:
     H_r, tramo, clave0 = np.zeros((n, TRAMO), np.float32), np.zeros(n, int), [0] * n
     logrado = [False] * n
     previo = np.zeros((n, len(CAMPOS)), np.int64)
-    ciegos, terca, edad = (np.zeros(n, int) for _ in range(3))  # edad: pasos que lleva en el momento del día
+    # edad: pasos que lleva en el momento del día. sosa: pasos sin pisar nada raro
+    ciegos, terca, edad, sosa = (np.zeros(n, int) for _ in range(4))
     finales = collections.deque(maxlen=200)  # partidas desde el principio: fase, pistas, obsequium
     lejos, pistas_vistas, seguir, descuadres, continuadas = 0, collections.Counter(), True, 0, 0
 
@@ -471,7 +474,7 @@ def main() -> None:
                     lp = F.log_softmax(l, 1)
                     ac = torch.multinomial(lp.exp(), 1)
                     B_c[t], B_e[t], B_a[t], B_lp[t], B_v[t] = c, e, ac[:, 0], lp.gather(1, ac)[:, 0], val
-                    acciones = ac[:, 0].cpu().numpy()
+                    acciones, valores = ac[:, 0].cpu().numpy(), val.cpu().numpy()
                 t1 = time.perf_counter()
                 relojes['red'] += t1 - t2
                 antes_vivo = vivo.copy()
@@ -490,7 +493,7 @@ def main() -> None:
                 t4 = time.perf_counter()
                 relojes['juego'] += t4 - t3
                 datos, fin = V["datos"], V["fin"][:, 0] == 1
-                r = np.zeros(n, np.float32)
+                r, dejada = np.zeros(n, np.float32), np.zeros(n, bool)
                 # Pasos de verdad: la partida jugaba antes de este paso.
                 j = np.flatnonzero(antes_vivo)
                 pasos[j] += 1
@@ -507,8 +510,11 @@ def main() -> None:
                         H_r[k, q] = premio[i]
                     tramo[k] += 1
                     fila = datos[k]
+                    sosa[k] += 1
                     if fila[IZONA] >= 0:
                         conteos[int(fila[IZONA])] += 1
+                        if conteos[int(fila[IZONA])] <= 5:
+                            sosa[k] = 0
                         if cuanta:
                             r[k] += cuanta / math.sqrt(conteos[int(fila[IZONA])])
                     if fila[ICELDA] >= 0 and not fin[k]:
@@ -545,17 +551,23 @@ def main() -> None:
                         if salida[k] >= 0:
                             archivo.apunta(fase_de(salida[k]), logrado[k])
                         manda(k)
+                    elif aburre and salida[k] >= 0 and sosa[k] > aburre and not premio[i]:
+                        r[k] += a.gamma * float(valores[k])  # no ha perdido: lo que venía después vale lo que la red esperaba
+                        dejada[k] = True
+                        V["vivo"][k, 0] = LISTA
+                        archivo.apunta(fase_de(salida[k]), logrado[k])
+                        manda(k)
                 lejos = max(lejos, int(fase.max(initial=0)))
                 previo[:] = datos
                 vivo = V["vivo"][:, 0] == JUGANDO
                 for k in np.flatnonzero(vivo & ~antes_vivo):  # acaba de llegar a su punto de salida
                     fila = datos[k]
-                    tramo[k], logrado[k] = 0, False
+                    tramo[k], sosa[k], logrado[k] = 0, 0, False
                     clave0[k] = codigo(*map(int, (fila[IFASE], fila[IFRASE], fila[IBONUS], fila[IALT] // 11, fila[IX] >> 3, fila[IY] >> 3)))
                     if salida[k] >= 0 and clave0[k] != salida[k]:
                         descuadres += 1
                 B_r[t] = torch.as_tensor(r, device=d)
-                B_fin[t] = torch.as_tensor(fin & antes_vivo, device=d).float()
+                B_fin[t] = torch.as_tensor((fin | dejada) & antes_vivo, device=d).float()
                 B_ok[t] = torch.as_tensor(antes_vivo & ~a_ciegas, device=d).float()
                 relojes['cuentas'] += time.perf_counter() - t4 + t3 - t1
             total += int(B_ok.sum())
