@@ -51,8 +51,7 @@ def main() -> None:
         # Solo los que traen una pista nueva: la clave es (celda de salida, momento, pistas al acabar)
         if nombre == "pistas":
             tramos[nombre].tramos = {c: t for c, t in tramos[nombre].tramos.items() if c[2] & ~(c[0] >> 16 & 0xFFFF)}
-        for c, (ob, s, j) in todo["archivo"]["celdas"].items():
-            archivo.mete(c, ob, s, j)
+        archivo.hereda(todo["archivo"]["celdas"])
     archivo.prepara()
     print({k: len(t.tramos) for k, t in tramos.items()}, "tramos;", len(archivo.celdas), "celdas", flush=True)
 
@@ -65,7 +64,7 @@ def main() -> None:
 
     def manda(k: int) -> None:
         if rng.random() < a.continuadas:
-            _, s, j = archivo.elige(rng)
+            _, s, j, _ = archivo.elige(rng)
         else:
             s, j = int(rng.integers(2**31)), np.zeros(0, np.uint8)
         partidas.empieza(k, s, j)

@@ -208,20 +208,26 @@ def carga_red(ruta: str | Path, dispositivo: str = "cpu") -> Red:
 class Archivo:
     """Cómo llegó la propia red a cada sitio en cada momento: la semilla y las jugadas desde el principio.
 
-    De cada celda (momento, última frase, pistas, zona de 8x8) queda la partida con más obsequium y, a igualdad, la más corta.
+    De cada celda (momento, última frase, pistas, zona de 8x8) queda la partida con más obsequium y que antes llegó desde que empezó el momento (50 pasos
+    valen un punto): los momentos duran poco, y quien sale tarde ya no llega.
     Es la idea de Go-Explore (Ecoffet et al., 2021), pero quien explora es la red.
     """
 
     def __init__(self) -> None:
-        self.celdas: dict[int, tuple[int, int, np.ndarray]] = {}  # obsequium, semilla, jugadas
+        self.celdas: dict[int, tuple[int, int, np.ndarray, int]] = {}  # obsequium, semilla, jugadas, pasos del momento
         self.visitas: collections.Counter = collections.Counter()
         self.logros: dict[int, tuple[float, float]] = {}  # por momento: premios logrados saliendo de él, e intentos
 
-    def mete(self, celda: int, obsequium: int, semilla: int, jugadas: np.ndarray) -> None:
+    def mete(self, celda: int, obsequium: int, semilla: int, jugadas: np.ndarray, edad: int = 9999) -> None:
         self.visitas[celda] += 1
         otra = self.celdas.get(celda)
-        if otra is None or (obsequium, -len(jugadas)) > (otra[0], -len(otra[2])):
-            self.celdas[celda] = obsequium, semilla, jugadas.copy()
+        if otra is None or obsequium - edad / 50 > otra[0] - otra[3] / 50:
+            self.celdas[celda] = obsequium, semilla, jugadas.copy(), edad
+
+    def hereda(self, celdas: dict) -> None:
+        for c, x in celdas.items():
+            self.visitas[c] -= 1  # no ha estado ella
+            self.mete(c, *x)
 
     def apunta(self, fase: int, logrado: bool) -> None:
         a, n = self.logros.get(fase, (0.0, 0.0))
@@ -244,7 +250,7 @@ class Archivo:
             _, de = np.unique([c >> 32 for c in cs], return_inverse=True)
             self.pc[f] = w / np.bincount(de, w)[de] / (de.max() + 1)
 
-    def elige(self, rng: np.random.Generator) -> tuple[int, int, np.ndarray]:
+    def elige(self, rng: np.random.Generator) -> tuple[int, int, np.ndarray, int]:
         f = self.fases[rng.choice(len(self.fases), p=self.pf)]
         c = self.por_fase[f][rng.choice(len(self.pc[f]), p=self.pc[f])]
         return c, *self.celdas[c][1:]
@@ -311,6 +317,7 @@ def main() -> None:
     p.add_argument("--desde", type=Path, help="red.pt de la que parte. Sin esto, empieza sin saber nada")
     p.add_argument("--archivos", type=Path, nargs="*", default=[], help="ultimo.pkl de sus madres: hereda a dónde habían llegado")
     p.add_argument("--calienta", type=int, default=0, help="tandas en las que solo aprende a valorar, para no estropear lo que ya sabe la de --desde")
+    p.add_argument("--comparte", type=Path, nargs="*", default=[], help="carpetas de otras redes en marcha: cada 10 minutos hereda a dónde han llegado, pero no lo que saben")
     p.add_argument("--semilla", type=int, default=0)
     p.add_argument("--dispositivo", default="cuda")
     p.add_argument("--carpeta", type=Path, default=Path("modelos/desde-cero"))
@@ -337,12 +344,12 @@ def main() -> None:
             todo = pickle.load(f)
         red.load_state_dict(todo["red"]), opt.load_state_dict(todo["opt"]), logros.recupera(todo["logros"])
         archivo.__dict__.update(todo["archivo"])
+        archivo.celdas = {c: x if len(x) == 4 else (*x, 9999) for c, x in archivo.celdas.items()}
         conteos, total = todo["conteos"], todo["total"]
     for ruta in a.archivos:
         with ruta.open("rb") as f:
             heredado = pickle.load(f)
-        for c, (ob, s, j) in heredado["archivo"]["celdas"].items():
-            archivo.mete(c, ob, s, j)
+        archivo.hereda(heredado["archivo"]["celdas"])
         q = heredado["logros"]
         for clave, (i, m) in q["tramos"].items():
             pasa, encuentra = clave[1] > fase_de(clave[0]), clave[2] & ~(clave[0] >> 16 & 0xFFFF)
@@ -356,6 +363,13 @@ def main() -> None:
         with (carpeta / "ultimo.tmp").open("wb") as f:
             pickle.dump(todo, f, protocol=5)
         (carpeta / "ultimo.tmp").replace(ultimo)
+        with (carpeta / "celdas.tmp").open("wb") as f:
+            pickle.dump(archivo.celdas, f, protocol=5)
+        (carpeta / "celdas.tmp").replace(carpeta / "celdas.pkl")
+        for otra in a.comparte:
+            if (suyas := otra / "celdas.pkl").exists():
+                archivo.hereda(pickle.loads(suyas.read_bytes()))
+                archivo.prepara()
 
     # Lo jugado en esta tanda, y por partida lo que hace falta para archivarla y repetir sus tramos.
     B_c, B_e = torch.zeros((T, n, 2, LADO, LADO), dtype=torch.int8, device=d), torch.zeros((T, n, ESTADO), device=d)
@@ -367,7 +381,7 @@ def main() -> None:
     H_r, tramo, clave0 = np.zeros((n, TRAMO), np.float32), np.zeros(n, int), [0] * n
     logrado = [False] * n
     previo = np.zeros((n, len(CAMPOS)), np.int64)
-    ciegos, terca = np.zeros(n, int), np.zeros(n, int)
+    ciegos, terca, edad = (np.zeros(n, int) for _ in range(3))  # edad: pasos que lleva en el momento del día
     finales = collections.deque(maxlen=200)  # partidas desde el principio: fase, pistas, obsequium
     lejos, pistas_vistas, seguir, descuadres, continuadas = 0, collections.Counter(), True, 0, 0
 
@@ -377,13 +391,13 @@ def main() -> None:
     def manda(k: int) -> None:
         nonlocal continuadas
         if archivo.celdas and hasattr(archivo, "fases") and rng.random() < a.continuadas:
-            salida[k], semilla[k], j = archivo.elige(rng)
+            salida[k], semilla[k], j, edad[k] = archivo.elige(rng)
             continuadas += 1
             # La mitad de las que continúan empiezan a ciegas, con jugadas al azar que se repiten: así prueba lo que la
             # red ya no haría, como quedarse quieta. De esos pasos solo aprende si acaban en premio.
             ciegos[k], terca[k] = (rng.integers(10, 80) if rng.random() < 0.5 else 0), rng.integers(ACCIONES)
         else:
-            ciegos[k] = 0
+            ciegos[k] = edad[k] = 0
             salida[k], semilla[k], j = -1, int(rng.integers(2**31)), np.zeros(0, np.uint8)
         desde0[k], pasos[k] = salida[k] < 0, len(j)
         jugadas[k, : len(j)] = j
@@ -436,6 +450,7 @@ def main() -> None:
                 pasos[j] += 1
                 fase, antes = datos[j, IFASE], previo[j]
                 sube = np.maximum(fase - antes[:, IFASE], 0)
+                edad[j] = np.where(sube > 0, 0, edad[j] + 1)
                 nuevas = [int(b & ~q).bit_count() for b, q in zip(datos[j, IBONUS], antes[:, IBONUS])]
                 premio = (por_fase * sube + por_pista * np.array(nuevas, dtype=int)).astype(np.float32)
                 premio[datos[j, ICOMP] == 1] += 20
@@ -451,7 +466,7 @@ def main() -> None:
                         if cuanta:
                             r[k] += cuanta / math.sqrt(conteos[int(fila[IZONA])])
                     if fila[ICELDA] >= 0 and not fin[k]:
-                        archivo.mete(int(fila[ICELDA]), int(fila[IOBS]), semilla[k], jugadas[k, : pasos[k]])
+                        archivo.mete(int(fila[ICELDA]), int(fila[IOBS]), semilla[k], jugadas[k, : pasos[k]], int(edad[k]))
                     if nuevas[i]:
                         for b in range(16):
                             if fila[IBONUS] >> b & 1 and not previo[k, IBONUS] >> b & 1:
