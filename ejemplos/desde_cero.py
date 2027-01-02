@@ -228,18 +228,21 @@ class Archivo:
         self.logros[fase] = a * 0.98 + logrado, n * 0.98 + 1
 
     def prepara(self) -> None:
-        """Primero el momento (más los que a veces salen y a veces no) y, en él, las celdas menos visitadas."""
+        """Primero el momento: la mitad de las veces el más lejano, y si no, más los que a veces salen y a veces no.
+        En él, a partes iguales entre las últimas frases oídas, y de cada una las celdas menos visitadas."""
         self.por_fase = collections.defaultdict(list)
         for c in self.celdas:
             self.por_fase[fase_de(c)].append(c)
         self.fases = sorted(self.por_fase)
         p = np.array([(a + 0.5) / (n + 1) for a, n in (self.logros.get(f, (0.0, 0.0)) for f in self.fases)])
         self.pf = p * (1 - p) + 0.03
-        self.pf /= self.pf.sum()
+        self.pf /= 2 * self.pf.sum()
+        self.pf[-1] += 0.5
         self.pc = {}
         for f, cs in self.por_fase.items():
             w = np.array([1 / math.sqrt(self.visitas[c] + 1) for c in cs])
-            self.pc[f] = w / w.sum()
+            _, de = np.unique([c >> 32 for c in cs], return_inverse=True)
+            self.pc[f] = w / np.bincount(de, w)[de] / (de.max() + 1)
 
     def elige(self, rng: np.random.Generator) -> tuple[int, int, np.ndarray]:
         f = self.fases[rng.choice(len(self.fases), p=self.pf)]
@@ -364,6 +367,7 @@ def main() -> None:
     H_r, tramo, clave0 = np.zeros((n, TRAMO), np.float32), np.zeros(n, int), [0] * n
     logrado = [False] * n
     previo = np.zeros((n, len(CAMPOS)), np.int64)
+    ciegos, terca = np.zeros(n, int), np.zeros(n, int)
     finales = collections.deque(maxlen=200)  # partidas desde el principio: fase, pistas, obsequium
     lejos, pistas_vistas, seguir, descuadres, continuadas = 0, collections.Counter(), True, 0, 0
 
@@ -375,7 +379,11 @@ def main() -> None:
         if archivo.celdas and hasattr(archivo, "fases") and rng.random() < a.continuadas:
             salida[k], semilla[k], j = archivo.elige(rng)
             continuadas += 1
+            # La mitad de las que continúan empiezan a ciegas, con jugadas al azar que se repiten: así prueba lo que la
+            # red ya no haría, como quedarse quieta. De esos pasos solo aprende si acaban en premio.
+            ciegos[k], terca[k] = (rng.integers(10, 80) if rng.random() < 0.5 else 0), rng.integers(ACCIONES)
         else:
+            ciegos[k] = 0
             salida[k], semilla[k], j = -1, int(rng.integers(2**31)), np.zeros(0, np.uint8)
         desde0[k], pasos[k] = salida[k] < 0, len(j)
         jugadas[k, : len(j)] = j
@@ -407,6 +415,12 @@ def main() -> None:
                 t1 = time.perf_counter()
                 relojes['red'] += t1 - t2
                 antes_vivo = vivo.copy()
+                a_ciegas = antes_vivo & (ciegos > 0)
+                for k in np.flatnonzero(a_ciegas):
+                    if rng.random() < 0.15:
+                        terca[k] = rng.integers(ACCIONES)
+                    acciones[k] = terca[k]
+                ciegos[a_ciegas] -= 1
                 for k in np.flatnonzero(antes_vivo):
                     if tramo[k] < TRAMO:
                         H_c[k, tramo[k]], H_e[k, tramo[k]] = V["casillas"][k], V["estado"][k]
@@ -471,7 +485,7 @@ def main() -> None:
                         descuadres += 1
                 B_r[t] = torch.as_tensor(r, device=d)
                 B_fin[t] = torch.as_tensor(fin & antes_vivo, device=d).float()
-                B_ok[t] = torch.as_tensor(antes_vivo, device=d).float()
+                B_ok[t] = torch.as_tensor(antes_vivo & ~a_ciegas, device=d).float()
                 relojes['cuentas'] += time.perf_counter() - t4 + t3 - t1
             total += int(B_ok.sum())
             t2 = time.perf_counter()
