@@ -101,6 +101,28 @@ La recompensa es la general de `entrenar_curiosidad.py`: avanzar en la historia,
 
 `abadia_rl.paralelo.PartidasParalelas` sustituye a `SubprocVecEnv`: da exactamente los mismos datos, pero por memoria compartida.
 
+## Ganar la partida imitando a una guía
+
+Lo de arriba aprende solo, por refuerzo. En `imitacion/` está lo que ha conseguido terminar el juego, y es otra cosa: una guía programada a mano, que conoce el mapa y sabe qué toca en cada momento, le enseña a una red, que después juega sola y solo con lo que ve (`ObservadorVisible`, sin reloj).
+
+```bash
+uv run imitacion/maestro.py 20     # juega solo la guía
+imitacion/rondas.sh 5              # entrena a la alumna, ronda a ronda
+uv run imitacion/mide_alumna.py modelos/guia/5.pt --partidas 180
+uv run imitacion/repite_ganadas.py modelos/ganadas/*.json
+```
+
+1. `maestro.py` es la guía. Busca los caminos con las reglas de andar del motor (`mapa.py`) y sobre los datos de `pistas/`: las alturas del suelo de la abadía y tres caminos sacados de partidas anteriores.
+2. `recoge.py` apunta qué hace la guía en partidas enteras. Desde la segunda ronda la alumna juega a ratos y la guía la corrige desde donde la deja (DAgger, Ross et al. 2011).
+3. `estudia.py` enseña a la red (`alumna.py`) a hacer lo mismo que la guía. Conviene una GPU.
+4. `mide_alumna.py` juega partidas enteras desde el principio solo con la red, y guarda las que gana.
+
+La guía sola gana 86 de 90 partidas. La mejor red gana 160 de 180 desde el principio, y 169 de otras 180 distintas. La mayoría de las que pierde son en el día 5.
+
+Esa red no está en el repositorio (ocupa 63 MB). Salió de varias rondas seguidas mientras la guía se iba corrigiendo, así que `rondas.sh`, que empieza de cero con la guía ya terminada, no repite exactamente aquel entrenamiento.
+
+Con `PROCESOS=6` delante de cualquiera de las órdenes juega 6 partidas a la vez; por defecto, los núcleos del ordenador menos dos. Cada ronda guarda en `modelos/guia/` en torno a 1 GB, y `estudia.py` carga en la GPU todas las que se le den: si no caben, con `fichero.npz:0.5` coge la mitad de las partidas.
+
 ## Acciones y observaciones
 
 Se cambian sin tocar el entorno:
