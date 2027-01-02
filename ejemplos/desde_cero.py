@@ -30,18 +30,19 @@ import torch.nn.functional as F
 MAX_PASOS = 20_000
 LADO, ESTADO, ACCIONES = 15, 169, 9
 # Lo que cada partida cuenta en cada paso. `zona` y `celda` solo si son nuevas en la partida; si no, -1.
-CAMPOS = ("fase", "bonus", "obsequium", "x", "y", "altura", "zona", "celda", "completado")
-IFASE, IBONUS, IOBS, IX, IY, IALT, IZONA, ICELDA, ICOMP = range(len(CAMPOS))
+CAMPOS = ("fase", "bonus", "obsequium", "x", "y", "altura", "zona", "celda", "completado", "frase")
+IFASE, IBONUS, IOBS, IX, IY, IALT, IZONA, ICELDA, ICOMP, IFRASE = range(len(CAMPOS))
 LISTA, JUGANDO = 0, 1  # una partida que no juega está repitiendo jugadas para llegar a su punto de salida
 CIERRA = -1
 
 
-def codigo(fase: int, bonus: int, planta: int, x: int, y: int) -> int:
-    return fase << 32 | bonus << 16 | planta << 12 | x << 6 | y
+def codigo(fase: int, frase: int, bonus: int, planta: int, x: int, y: int) -> int:
+    """La última frase oída también cuenta: dice por dónde va la historia dentro del momento."""
+    return fase << 38 | frase << 32 | bonus << 16 | planta << 12 | x << 6 | y
 
 
 def fase_de(celda: int) -> int:
-    return celda >> 32
+    return celda >> 38
 
 
 # ---------------------------------------------------------------- partidas
@@ -63,10 +64,11 @@ def _juega(k, reservas, orden, adelante, listo, tubo, errores) -> None:
             fase = 7 * (e["dia"] - 1) + e["momento"]
             x, y, h = env._personajes[0, 1:4].tolist()
             bonus, planta = e["bonus"] & 0xFFFF, h // 11
-            zona, celda = codigo(fase, 0, planta, x >> 2, y >> 2), codigo(fase, bonus, planta, x >> 3, y >> 3)
+            frase = e["ultima_frase"]
+            zona, celda = codigo(fase, frase, 0, planta, x >> 2, y >> 2), codigo(fase, frase, bonus, planta, x >> 3, y >> 3)
             nz, nc = zona not in zonas, celda not in celdas
             zonas.add(zona), celdas.add(celda)
-            v["datos"][:] = fase, bonus, e["obsequium"], x, y, h, zona if nz else -1, celda if nc else -1, e["completado"]
+            v["datos"][:] = fase, bonus, e["obsequium"], x, y, h, zona if nz else -1, celda if nc else -1, e["completado"], frase
 
         while True:
             while not adelante.acquire(timeout=5):
@@ -133,11 +135,13 @@ class Partidas:
     def empieza(self, k: int, semilla: int, jugadas: np.ndarray) -> None:
         self.tubos[k].send((semilla, jugadas))
 
-    def paso(self, acciones: np.ndarray) -> None:
+    def paso(self, acciones: np.ndarray, activas: list[int] | None = None) -> None:
+        """Con `activas`, las demás se quedan paradas."""
+        activas = range(self.n) if activas is None else activas
         self.v["accion"][:, 0] = acciones
-        for s in self.adelante:
-            s.release()
-        for _ in range(self.n):
+        for k in activas:
+            self.adelante[k].release()
+        for _ in activas:
             while not self.listo.acquire(timeout=20):
                 muertas = [k for k, p in enumerate(self.procesos) if not p.is_alive()]
                 if muertas and self.errores.empty():
@@ -176,15 +180,18 @@ class Red(nn.Module):
         self.vf = nn.Sequential(nn.Linear(ancho, 256), nn.ReLU(), nn.Linear(256, 1))
         nn.init.orthogonal_(self.pi[-1].weight, 0.01), nn.init.zeros_(self.pi[-1].bias)
 
-    def forward(self, casillas: torch.Tensor, e: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def tronco(self, casillas: torch.Tensor, e: torch.Tensor) -> torch.Tensor:
         s, q = casillas[:, 0], casillas[:, 1]
         plano = torch.stack([s == -1, s == 0, s == 1, s == 2, q == 1, q == 2], 1).float()
         x, y, h = (e[:, :3] * 255).round().long().unbind(1)
         momento = (e[:, 23] * 7).round().long() * 7 + e[:, 24:31].argmax(1)
         f = (e[:, :2, None] * self.ondas).flatten(1)
-        t = self.junta(torch.cat([
+        return self.junta(torch.cat([
             self.ojos(plano), e, self.ex(x), self.ey(y), self.eh(h.clamp(0, 63)), self.em(momento), f.sin(), f.cos(),
         ], 1))
+
+    def forward(self, casillas: torch.Tensor, e: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        t = self.tronco(casillas, e)
         return self.pi(t), self.vf(t).squeeze(1)
 
 
@@ -201,7 +208,7 @@ def carga_red(ruta: str | Path, dispositivo: str = "cpu") -> Red:
 class Archivo:
     """Cómo llegó la propia red a cada sitio en cada momento: la semilla y las jugadas desde el principio.
 
-    De cada celda (momento, pistas, zona de 8x8) queda la partida con más obsequium y, a igualdad, la más corta.
+    De cada celda (momento, última frase, pistas, zona de 8x8) queda la partida con más obsequium y, a igualdad, la más corta.
     Es la idea de Go-Explore (Ecoffet et al., 2021), pero quien explora es la red.
     """
 
@@ -291,7 +298,7 @@ def main() -> None:
     p.add_argument("--minutos", type=float, default=60)
     p.add_argument("--partidas", type=int, default=80)
     p.add_argument("--tanda", type=int, default=128, help="pasos de cada partida entre aprendizajes")
-    p.add_argument("--curiosidad", type=float, help="premio por pisar zonas poco vistas. Por defecto, 0.3 con --motivo pistas y 0.1 con los demás")
+    p.add_argument("--curiosidad", type=float, help="premio por llegar a sitios poco vistos en cada momento y tras cada frase. Por defecto, 0.3 con --motivo pistas y 0.15 con los demás")
     p.add_argument("--obsequium", type=float, help="premio por punto de obsequium ganado o perdido. Por defecto, 0 con --motivo pistas y 0.02 con los demás")
     p.add_argument("--continuadas", type=float, default=0.6, help="qué parte de las partidas continúa una propia")
     p.add_argument("--entropia", type=float, default=0.01)
@@ -300,6 +307,7 @@ def main() -> None:
     p.add_argument("--imita", type=int, default=6, help="lotes de tramos propios buenos en cada aprendizaje")
     p.add_argument("--desde", type=Path, help="red.pt de la que parte. Sin esto, empieza sin saber nada")
     p.add_argument("--archivos", type=Path, nargs="*", default=[], help="ultimo.pkl de sus madres: hereda a dónde habían llegado")
+    p.add_argument("--calienta", type=int, default=0, help="tandas en las que solo aprende a valorar, para no estropear lo que ya sabe la de --desde")
     p.add_argument("--semilla", type=int, default=0)
     p.add_argument("--dispositivo", default="cuda")
     p.add_argument("--carpeta", type=Path, default=Path("modelos/desde-cero"))
@@ -314,7 +322,7 @@ def main() -> None:
     torch.set_num_threads(2)
     torch.manual_seed(a.semilla)
     rng = np.random.default_rng(a.semilla)
-    cuanta = a.curiosidad if a.curiosidad is not None else (0.3 if a.motivo == "pistas" else 0.1)
+    cuanta = a.curiosidad if a.curiosidad is not None else (0.3 if a.motivo == "pistas" else 0.15)
     por_obsequium = a.obsequium if a.obsequium is not None else (0.0 if a.motivo == "pistas" else 0.02)
     por_fase, por_pista = {"tiempo": (1, 0), "pistas": (0, 4), "juego": (1, 4)}[a.motivo]
 
@@ -329,8 +337,14 @@ def main() -> None:
         conteos, total = todo["conteos"], todo["total"]
     for ruta in a.archivos:
         with ruta.open("rb") as f:
-            for c, (ob, s, j) in pickle.load(f)["archivo"]["celdas"].items():
-                archivo.mete(c, ob, s, j)
+            heredado = pickle.load(f)
+        for c, (ob, s, j) in heredado["archivo"]["celdas"].items():
+            archivo.mete(c, ob, s, j)
+        q = heredado["logros"]
+        for clave, (i, m) in q["tramos"].items():
+            pasa, encuentra = clave[1] > fase_de(clave[0]), clave[2] & ~(clave[0] >> 16 & 0xFFFF)
+            if por_fase and pasa or por_pista and encuentra:
+                logros.mete(clave, q["casillas"][i : i + m], q["estado"][i : i + m], q["accion"][i : i + m], q["retorno"][i : i + m])
 
     def guarda() -> None:
         torch.save(red.state_dict(), carpeta / "red.pt")
@@ -376,7 +390,7 @@ def main() -> None:
         manda(k)
     vivo, relojes = np.zeros(n, bool), collections.Counter()
     t0 = t_reg = t_guarda = time.time()
-    total_reg = total
+    total_reg, tandas = total, 0
     acciones = np.zeros(n, np.int64)
     try:
         while seguir and time.time() - t0 < a.minutos * 60:
@@ -436,7 +450,7 @@ def main() -> None:
                             clave = clave0[k], int(fila[IFASE]), int(fila[IBONUS])
                             logros.mete(clave, H_c[k, :m], H_e[k, :m], jugadas[k, pasos[k] - m : pasos[k]], g)
                         tramo[k] = 0
-                        clave0[k] = codigo(*map(int, (fila[IFASE], fila[IBONUS], fila[IALT] // 11, fila[IX] >> 3, fila[IY] >> 3)))
+                        clave0[k] = codigo(*map(int, (fila[IFASE], fila[IFRASE], fila[IBONUS], fila[IALT] // 11, fila[IX] >> 3, fila[IY] >> 3)))
                     if fin[k]:
                         if desde0[k]:
                             finales.append((int(fila[IFASE]), int(fila[IBONUS]).bit_count(), int(previo[k, IOBS]), int(fila[ICOMP])))
@@ -452,7 +466,7 @@ def main() -> None:
                 for k in np.flatnonzero(vivo & ~antes_vivo):  # acaba de llegar a su punto de salida
                     fila = datos[k]
                     tramo[k], logrado[k] = 0, False
-                    clave0[k] = codigo(*map(int, (fila[IFASE], fila[IBONUS], fila[IALT] // 11, fila[IX] >> 3, fila[IY] >> 3)))
+                    clave0[k] = codigo(*map(int, (fila[IFASE], fila[IFRASE], fila[IBONUS], fila[IALT] // 11, fila[IX] >> 3, fila[IY] >> 3)))
                     if salida[k] >= 0 and clave0[k] != salida[k]:
                         descuadres += 1
                 B_r[t] = torch.as_tensor(r, device=d)
@@ -477,7 +491,8 @@ def main() -> None:
             red.train()
             validos = torch.nonzero(B_ok.flatten()).squeeze(1)
             x_c, x_e, x_a, x_lp, x_g, x_m = (x.flatten(0, 1) for x in (B_c, B_e, B_a.long(), B_lp, ventaja, meta))
-            entropias = []
+            entropias, calienta = [], a.calienta > tandas
+            tandas += 1
             for _ in range(4):
                 for i in validos[torch.randperm(len(validos), device=d)].split(2560):
                     if len(i) < 512:
@@ -489,12 +504,14 @@ def main() -> None:
                     razon = (lp.gather(1, x_a[i, None])[:, 0] - x_lp[i]).exp()
                     ent = -(lp.exp() * lp).sum(1).mean()
                     perdida = -torch.min(razon * g, razon.clamp(0.8, 1.2) * g).mean() + 0.5 * F.smooth_l1_loss(val, x_m[i]) - a.entropia * ent
+                    if calienta:
+                        perdida = F.smooth_l1_loss(red.vf(red.tronco(x_c[i], x_e[i]).detach()).squeeze(1), x_m[i])
                     opt.zero_grad(set_to_none=True)
                     perdida.backward()
                     nn.utils.clip_grad_norm_(red.parameters(), 0.5)
                     opt.step()
                 entropias.append(ent.item())
-            if logros.tramos:
+            if logros.tramos and not calienta:
                 for _ in range(a.imita):
                     o_c, o_e, o_a, o_g = logros.lote(1024)
                     l, val = red(o_c, o_e)
